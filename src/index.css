@@ -1,0 +1,25 @@
+@import url('https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,600;0,700;1,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --color-sda-green-dark: #0B4631;
+  --color-sda-green: #146346;
+  --color-sda-green-light: #1E7E5B;
+  --color-sda-mint: #EFF7F3;
+  --color-sda-gold: #C99326;
+  --color-sda-gold-light: #E2AD3B;
+  --color-sda-gold-pale: #FDF8EC;
+
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-serif: "Lora", Georgia, serif;
+}
+
+@layer base {
+  body {
+    background-color: #fff;
+    color: #1e293b;
+    font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
