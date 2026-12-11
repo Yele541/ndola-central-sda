@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { CHURCH_PROFILE } from '../data/ndolaCentralData';
 
-type BibleVersion = 'NIV' | 'KJV';
+type BibleVersion = 'WEB' | 'KJV';
 
 interface BibleBook {
   id: number;
@@ -105,10 +105,12 @@ const BIBLE_BOOKS: BibleBook[] = [
   { id: 66, name: 'Revelation', testament: 'New Testament', chapters: 22 },
 ];
 
-function stripHtmlTags(raw: string): string {
+function cleanScriptureText(raw: string): string {
   return raw
+    .replace(/<S>\d+<\/S>/gi, '') // Strip Strong's Concordance reference numbers (e.g. <S>7225</S>)
     .replace(/<br\s*\/?>/gi, ' ')
     .replace(/<[^>]+>/g, '')
+    .replace(/\s+([,.;:?!])/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -151,7 +153,7 @@ export function BibleReader() {
           setVerses(
             data.map((v) => ({
               verse: v.verse,
-              text: stripHtmlTags(v.text),
+              text: cleanScriptureText(v.text),
             }))
           );
           setLoading(false);
@@ -159,30 +161,30 @@ export function BibleReader() {
         }
         throw new Error('Empty scripture response');
       } catch {
-        // Secondary fallback for KJV using bible-api.com
-        if (selectedVersion === 'KJV') {
-          try {
-            const fallbackRes = await fetch(
-              `https://bible-api.com/${encodeURIComponent(currentBook.name)}+${chapter}?translation=kjv`
-            );
-            if (fallbackRes.ok) {
-              const fallbackJson = (await fallbackRes.json()) as {
-                verses?: { verse: number; text: string }[];
-              };
-              if (!cancelled && fallbackJson.verses?.length) {
-                setVerses(
-                  fallbackJson.verses.map((v) => ({
-                    verse: v.verse,
-                    text: v.text.replace(/\s+/g, ' ').trim(),
-                  }))
-                );
-                setLoading(false);
-                return;
-              }
+        // Backup public-domain Bible API (supports both WEB and KJV)
+        try {
+          const fallbackRes = await fetch(
+            `https://bible-api.com/${encodeURIComponent(
+              currentBook.name
+            )}+${chapter}?translation=${selectedVersion.toLowerCase()}`
+          );
+          if (fallbackRes.ok) {
+            const fallbackJson = (await fallbackRes.json()) as {
+              verses?: { verse: number; text: string }[];
+            };
+            if (!cancelled && fallbackJson.verses?.length) {
+              setVerses(
+                fallbackJson.verses.map((v) => ({
+                  verse: v.verse,
+                  text: v.text.replace(/\s+/g, ' ').trim(),
+                }))
+              );
+              setLoading(false);
+              return;
             }
-          } catch {
-            // Fall through to friendly offline message
           }
+        } catch {
+          // Fall through to friendly offline message
         }
 
         if (!cancelled) {
@@ -246,7 +248,7 @@ export function BibleReader() {
         setSearchResults(
           (data.results || []).slice(0, 25).map((hit) => ({
             ...hit,
-            text: stripHtmlTags(hit.text),
+            text: cleanScriptureText(hit.text),
           }))
         );
       } else {
@@ -270,7 +272,7 @@ export function BibleReader() {
     window.open(`https://wa.me/?text=${encodeURIComponent(message)}`, '_blank');
   };
 
-  // Step 1 Prompt: Ask the user whether they want to read NIV or KJV
+  // Step 1 Prompt: Ask whether the user wants Modern English (WEB) or King James Version (KJV)
   if (!selectedVersion) {
     return (
       <section className="py-14 px-4 max-w-4xl mx-auto">
@@ -286,31 +288,31 @@ export function BibleReader() {
               Which Bible Version Would You Like to Read?
             </h1>
             <p className="text-emerald-100 text-sm sm:text-base max-w-xl mx-auto">
-              Both the <strong>New International Version (NIV)</strong> and the{' '}
-              <strong>King James Version (KJV)</strong> are available. Choose your preferred
-              translation below—you can switch between them anytime while reading.
+              Both <strong>Modern English (World English Bible — WEB)</strong> and the{' '}
+              <strong>King James Version (KJV)</strong> are available in full. Choose your
+              preferred translation below—you can switch anytime while reading.
             </p>
           </div>
 
           <div className="grid sm:grid-cols-2 gap-4 max-w-2xl mx-auto pt-2 text-left">
             <button
-              onClick={() => setSelectedVersion('NIV')}
+              onClick={() => setSelectedVersion('WEB')}
               className="p-6 rounded-2xl bg-white text-slate-800 hover:ring-4 hover:ring-sda-gold transition shadow-md cursor-pointer group"
             >
               <div className="flex items-center justify-between mb-2">
                 <span className="px-3 py-1 rounded-full bg-sda-mint text-sda-green-dark font-bold text-xs">
-                  NIV
+                  MODERN ENGLISH • WEB
                 </span>
                 <span className="text-xs font-bold text-sda-gold group-hover:translate-x-0.5 transition">
-                  Read NIV →
+                  Read WEB →
                 </span>
               </div>
               <h2 className="font-serif text-xl font-bold text-sda-green-dark">
-                New International Version
+                World English Bible
               </h2>
               <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-                Clear, contemporary English translation ideal for Sabbath School study, youth
-                fellowship, and daily devotion.
+                Clear, contemporary English translation (free from copyright restrictions), ideal
+                for Sabbath School study, youth fellowship, and daily devotion.
               </p>
             </button>
 
@@ -320,7 +322,7 @@ export function BibleReader() {
             >
               <div className="flex items-center justify-between mb-2">
                 <span className="px-3 py-1 rounded-full bg-sda-gold-pale text-sda-gold font-bold text-xs">
-                  KJV
+                  CLASSIC • KJV
                 </span>
                 <span className="text-xs font-bold text-sda-green-dark group-hover:translate-x-0.5 transition">
                   Read KJV →
@@ -349,7 +351,7 @@ export function BibleReader() {
 
   return (
     <section className="py-10 px-4 max-w-5xl mx-auto">
-      {/* Header & Instant NIV / KJV Switcher */}
+      {/* Header & Instant WEB / KJV Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
         <div>
           <span className="text-xs font-bold uppercase tracking-wider text-sda-gold">
@@ -364,14 +366,15 @@ export function BibleReader() {
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-xl bg-sda-mint p-1 border border-emerald-200">
             <button
-              onClick={() => setSelectedVersion('NIV')}
+              onClick={() => setSelectedVersion('WEB')}
               className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                selectedVersion === 'NIV'
+                selectedVersion === 'WEB'
                   ? 'bg-sda-green-dark text-white shadow-xs'
                   : 'text-sda-green-dark hover:bg-white/60'
               }`}
+              title="World English Bible (Modern English)"
             >
-              NIV
+              Modern (WEB)
             </button>
             <button
               onClick={() => setSelectedVersion('KJV')}
@@ -380,6 +383,7 @@ export function BibleReader() {
                   ? 'bg-sda-green-dark text-white shadow-xs'
                   : 'text-sda-green-dark hover:bg-white/60'
               }`}
+              title="King James Version"
             >
               KJV
             </button>
@@ -544,19 +548,31 @@ export function BibleReader() {
 
       {/* Scripture Reading Canvas */}
       <div className="p-6 sm:p-8 rounded-2xl border border-slate-200 bg-white shadow-xs">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-4 mb-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4 mb-5">
           <div>
             <span className="text-xs font-bold text-sda-gold">{currentBook.testament}</span>
             <h2 className="font-serif text-2xl font-bold text-sda-green-dark">
               {currentBook.name} — Chapter {chapter}{' '}
               <span className="text-sm font-sans font-bold text-sda-green">
-                ({selectedVersion})
+                ({selectedVersion === 'WEB' ? 'World English Bible' : 'King James Version'})
               </span>
             </h2>
           </div>
-          <span className="text-xs text-slate-400 hidden sm:inline">
-            Tap any verse to copy or share
-          </span>
+          <div className="flex items-center gap-3">
+            <a
+              href={`https://www.biblegateway.com/passage/?search=${encodeURIComponent(
+                `${currentBook.name} ${chapter}`
+              )}&version=NIV`}
+              target="_blank"
+              rel="noreferrer"
+              className="text-xs font-semibold text-sda-green-dark hover:underline inline-flex items-center gap-1"
+            >
+              <ExternalLink className="w-3.5 h-3.5" /> Read in NIV
+            </a>
+            <span className="text-xs text-slate-400 hidden sm:inline">
+              • Tap any verse to share
+            </span>
+          </div>
         </div>
 
         {loading ? (
@@ -575,8 +591,8 @@ export function BibleReader() {
               rel="noreferrer"
               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-sda-green-dark text-white text-xs font-bold"
             >
-              <ExternalLink className="w-4 h-4" /> Open {currentBook.name} {chapter} (
-              {selectedVersion}) on BibleGateway
+              <ExternalLink className="w-4 h-4" /> Open {currentBook.name} {chapter} on
+              BibleGateway
             </a>
           </div>
         ) : (
@@ -594,7 +610,9 @@ export function BibleReader() {
                   }`}
                 >
                   <p>
-                    <sup className="font-bold text-sda-gold mr-1.5 text-xs">{v.verse}</sup>
+                    <sup className="font-bold text-sda-gold mr-2 text-xs select-none">
+                      {v.verse}
+                    </sup>
                     <span>{v.text}</span>
                   </p>
                   {isHighlighted && (
