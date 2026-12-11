@@ -56,7 +56,7 @@ import {
   WORSHIP_SCHEDULE,
 } from './data/ndolaCentralData';
 import { supabase } from './lib/supabase';
-
+import { BibleReader } from './components/BibleReader';
 type ReportWithUrl = ChurchReport & { fileUrl?: string };
 
 interface MemberProfile {
@@ -68,6 +68,7 @@ interface MemberProfile {
 
 const NAV_ITEMS: { id: PageRoute; label: string }[] = [
   { id: 'home', label: 'Home' },
+  { id: 'bible', label: 'Bible' },
   { id: 'announcements', label: 'Announcements' },
   { id: 'departments', label: 'Departments' },
   { id: 'reports', label: 'Reports' },
@@ -1504,6 +1505,11 @@ export function App() {
           </div>
         )}
 
+
+
+        {activePage === 'bible' && <BibleReader />}
+
+          <section className="py-12 px-4 max-w-5xl mx-auto"></section>
         {activePage === 'announcements' && (
           <section className="py-12 px-4 max-w-5xl mx-auto">
             <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
