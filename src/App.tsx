@@ -12,6 +12,7 @@ import {
   FileText,
   Headphones,
   ImagePlus,
+  KeyRound,
   Loader2,
   Lock,
   LogOut,
@@ -33,7 +34,14 @@ import {
   X,
 } from 'lucide-react';
 import type { Session } from '@supabase/supabase-js';
-import type { Announcement, ChurchEvent, ChurchReport, PageRoute, Sermon } from './types/church';
+import type {
+  Announcement,
+  ChurchEvent,
+  ChurchReport,
+  PageRoute,
+  Publication,
+  Sermon,
+} from './types/church';
 import {
   CHURCH_PROFILE,
   DEPARTMENTS,
@@ -49,6 +57,13 @@ import {
 import { supabase } from './lib/supabase';
 
 type ReportWithUrl = ChurchReport & { fileUrl?: string };
+
+interface MemberProfile {
+  id: string;
+  full_name: string | null;
+  email: string | null;
+  role: 'member' | 'clerk' | 'elder' | 'admin';
+}
 
 const NAV_ITEMS: { id: PageRoute; label: string }[] = [
   { id: 'home', label: 'Home' },
@@ -72,10 +87,60 @@ function extractYouTubeId(input: string): string {
   return match ? match[1] : trimmed;
 }
 
+async function compressImageFile(file: File, maxWidth = 1200, quality = 0.82): Promise<File> {
+  if (!file.type.startsWith('image/') || file.type === 'image/gif' || file.type === 'image/svg+xml') {
+    return file;
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(file);
+
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+      const targetWidth = Math.round(img.width * scale);
+      const targetHeight = Math.round(img.height * scale);
+
+      const canvas = document.createElement('canvas');
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(file);
+        return;
+      }
+
+      ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+      canvas.toBlob(
+        (blob) => {
+          if (!blob || blob.size >= file.size) {
+            resolve(file);
+            return;
+          }
+          const baseName = file.name.replace(/\.[^.]+$/, '');
+          resolve(new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' }));
+        },
+        'image/jpeg',
+        quality
+      );
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(file);
+    };
+
+    img.src = objectUrl;
+  });
+}
+
 async function uploadMediaPhoto(folder: 'announcements' | 'events', file: File): Promise<string> {
-  const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '-');
+  const optimizedFile = await compressImageFile(file);
+  const cleanName = optimizedFile.name.replace(/[^a-zA-Z0-9._-]/g, '-');
   const filePath = `${folder}/${Date.now()}-${cleanName}`;
-  const { error } = await supabase.storage.from('church-media').upload(filePath, file);
+  const { error } = await supabase.storage.from('church-media').upload(filePath, optimizedFile);
   if (error) {
     throw new Error(error.message);
   }
@@ -91,6 +156,14 @@ async function deleteMediaPhotoByUrl(imageUrl?: string) {
   }
 }
 
+async function deleteDocFileByUrl(fileUrl?: string) {
+  if (!fileUrl || !fileUrl.includes('/church-docs/')) return;
+  const storagePath = fileUrl.split('/church-docs/')[1];
+  if (storagePath) {
+    await supabase.storage.from('church-docs').remove([decodeURIComponent(storagePath)]);
+  }
+}
+
 export function App() {
   const [activePage, setActivePage] = useState<PageRoute>('home');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -103,17 +176,29 @@ export function App() {
   const [userRole, setUserRole] = useState<'guest' | 'member' | 'clerk' | 'elder' | 'admin'>('guest');
   const [userName, setUserName] = useState<string>('');
   const [showAuthModal, setShowAuthModal] = useState(false);
-  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
+  const [authMode, setAuthMode] = useState<'signin' | 'signup' | 'forgot'>('signin');
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authFullName, setAuthFullName] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
   const [authMessage, setAuthMessage] = useState('');
 
+  // Password Recovery Modal State
+  const [showResetPasswordModal, setShowResetPasswordModal] = useState(false);
+  const [newAccountPassword, setNewAccountPassword] = useState('');
+  const [updatingPassword, setUpdatingPassword] = useState(false);
+
+  // Officer Role Management State
+  const [showOfficersModal, setShowOfficersModal] = useState(false);
+  const [memberProfiles, setMemberProfiles] = useState<MemberProfile[]>([]);
+  const [loadingProfiles, setLoadingProfiles] = useState(false);
+  const [officerSearch, setOfficerSearch] = useState('');
+
   // Live Database State
   const [announcements, setAnnouncements] = useState<Announcement[]>(INITIAL_ANNOUNCEMENTS);
   const [events, setEvents] = useState<ChurchEvent[]>(UPCOMING_EVENTS);
   const [reports, setReports] = useState<ReportWithUrl[]>(REPORTS);
+  const [publications, setPublications] = useState<Publication[]>(PUBLICATIONS);
   const [sermons, setSermons] = useState<Sermon[]>(SERMONS_ARCHIVE);
   const [dbConnected, setDbConnected] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -157,8 +242,17 @@ export function App() {
   const [repSummary, setRepSummary] = useState('');
   const [repFile, setRepFile] = useState<File | null>(null);
 
+  // Publication / Bulletin PDF Upload Form State
+  const [showUploadPub, setShowUploadPub] = useState(false);
+  const [pubTitle, setPubTitle] = useState('');
+  const [pubType, setPubType] = useState<Publication['type']>('Sabbath Bulletin');
+  const [pubIssueDate, setPubIssueDate] = useState(new Date().toISOString().split('T')[0]);
+  const [pubSummary, setPubSummary] = useState('');
+  const [pubFile, setPubFile] = useState<File | null>(null);
+
   // Sermon Form & Player State
   const [showSermonForm, setShowSermonForm] = useState(false);
+  const [editingSerId, setEditingSerId] = useState<string | null>(null);
   const [serTitle, setSerTitle] = useState('');
   const [serSpeaker, setSerSpeaker] = useState('Pastor Dr. Chibwabwa');
   const [serSeries, setSerSeries] = useState('Anchored in Unity (2026)');
@@ -206,7 +300,7 @@ export function App() {
 
   const fetchChurchData = async () => {
     try {
-      const [annRes, evtRes, repRes, serRes] = await Promise.all([
+      const [annRes, evtRes, repRes, serRes, pubRes] = await Promise.all([
         supabase
           .from('announcements')
           .select('*')
@@ -215,27 +309,26 @@ export function App() {
         supabase.from('events').select('*').order('event_date', { ascending: true }),
         supabase.from('reports').select('*').order('created_at', { ascending: false }),
         supabase.from('sermons').select('*').order('sermon_date', { ascending: false }),
+        supabase.from('publications').select('*').order('created_at', { ascending: false }),
       ]);
 
       if (!annRes.error && annRes.data) {
-        if (annRes.data.length > 0) {
-          setAnnouncements(
-            annRes.data.map((row) => ({
-              id: row.id,
-              title: row.title,
-              category: row.category,
-              date: row.created_at?.split('T')[0] || '',
-              pinned: row.pinned,
-              body: row.body,
-              contact: row.contact || undefined,
-              imageUrl: row.image_url || undefined,
-            }))
-          );
-        }
         setDbConnected(true);
+        setAnnouncements(
+          annRes.data.map((row) => ({
+            id: row.id,
+            title: row.title,
+            category: row.category,
+            date: row.created_at?.split('T')[0] || '',
+            pinned: row.pinned,
+            body: row.body,
+            contact: row.contact || undefined,
+            imageUrl: row.image_url || undefined,
+          }))
+        );
       }
 
-      if (!evtRes.error && evtRes.data && evtRes.data.length > 0) {
+      if (!evtRes.error && evtRes.data) {
         setEvents(
           evtRes.data.map((row) => ({
             id: row.id,
@@ -250,7 +343,7 @@ export function App() {
         );
       }
 
-      if (!repRes.error && repRes.data && repRes.data.length > 0) {
+      if (!repRes.error && repRes.data) {
         setReports(
           repRes.data.map((row) => ({
             id: row.id,
@@ -265,7 +358,7 @@ export function App() {
         );
       }
 
-      if (!serRes.error && serRes.data && serRes.data.length > 0) {
+      if (!serRes.error && serRes.data) {
         setSermons(
           serRes.data.map((row) => ({
             id: row.id,
@@ -280,6 +373,21 @@ export function App() {
           }))
         );
       }
+
+      if (!pubRes.error && pubRes.data) {
+        const staticCore = PUBLICATIONS.filter((p) => p.isFeaturedHistory || p.externalUrl);
+        const dynamicPubs: Publication[] = pubRes.data.map((row) => ({
+          id: row.id,
+          title: row.title,
+          type: row.type,
+          issueDate: row.issue_date,
+          summary: row.summary,
+          fileUrl: row.file_url || undefined,
+          fileSize: row.file_size || undefined,
+          externalUrl: row.external_url || undefined,
+        }));
+        setPublications([...dynamicPubs, ...staticCore]);
+      }
     } catch {
       setDbConnected(false);
     }
@@ -293,10 +401,13 @@ export function App() {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, newSession) => {
+    } = supabase.auth.onAuthStateChange((event, newSession) => {
       setSession(newSession);
       loadUserProfile(newSession);
       fetchChurchData();
+      if (event === 'PASSWORD_RECOVERY') {
+        setShowResetPasswordModal(true);
+      }
     });
 
     fetchChurchData();
@@ -315,7 +426,18 @@ export function App() {
     setAuthLoading(true);
     setAuthMessage('');
 
-    if (authMode === 'signup') {
+    if (authMode === 'forgot') {
+      const { error } = await supabase.auth.resetPasswordForEmail(authEmail.trim(), {
+        redirectTo: window.location.origin,
+      });
+      if (error) {
+        setAuthMessage(error.message);
+      } else {
+        setAuthMessage(
+          'Password reset link sent! Please check your email inbox (and spam folder) to set a new password.'
+        );
+      }
+    } else if (authMode === 'signup') {
       const { error } = await supabase.auth.signUp({
         email: authEmail.trim(),
         password: authPassword,
@@ -346,11 +468,65 @@ export function App() {
     setAuthLoading(false);
   };
 
+  const handleCompletePasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newAccountPassword.length < 6) {
+      alert('Please choose a password with at least 6 characters.');
+      return;
+    }
+    setUpdatingPassword(true);
+    const { error } = await supabase.auth.updateUser({ password: newAccountPassword });
+    if (error) {
+      alert(`Could not update password: ${error.message}`);
+    } else {
+      setShowResetPasswordModal(false);
+      setNewAccountPassword('');
+      notify('Your password has been updated.');
+    }
+    setUpdatingPassword(false);
+  };
+
   const handleSignOut = async () => {
     await supabase.auth.signOut();
     setUserRole('guest');
     setUserName('');
     notify('Signed out.');
+  };
+
+  // --- OFFICER ROLE MANAGEMENT ---
+  const openOfficersManager = async () => {
+    setShowOfficersModal(true);
+    setLoadingProfiles(true);
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('id, full_name, email, role')
+      .order('full_name', { ascending: true });
+
+    if (error) {
+      alert(`Could not load member list: ${error.message}`);
+    } else if (data) {
+      setMemberProfiles(data as MemberProfile[]);
+    }
+    setLoadingProfiles(false);
+  };
+
+  const handleChangeMemberRole = async (
+    memberId: string,
+    newRole: 'member' | 'clerk' | 'elder' | 'admin'
+  ) => {
+    const { error } = await supabase
+      .from('profiles')
+      .update({ role: newRole })
+      .eq('id', memberId);
+
+    if (error) {
+      alert(`Error updating role: ${error.message}`);
+    } else {
+      setMemberProfiles((prev) =>
+        prev.map((m) => (m.id === memberId ? { ...m, role: newRole } : m))
+      );
+      notify(`Member role updated to ${newRole.toUpperCase()}.`);
+    }
   };
 
   // --- ANNOUNCEMENT CRUD + PHOTO ---
@@ -664,26 +840,107 @@ export function App() {
       return;
     }
 
-    if (rep.fileUrl && rep.fileUrl.includes('/church-docs/')) {
-      const storagePath = rep.fileUrl.split('/church-docs/')[1];
-      if (storagePath) {
-        await supabase.storage.from('church-docs').remove([decodeURIComponent(storagePath)]);
-      }
-    }
-
+    await deleteDocFileByUrl(rep.fileUrl);
     setReports((prev) => prev.filter((item) => item.id !== rep.id));
     notify('Report and PDF file deleted.');
   };
 
-  // --- SERMON ADD & DELETE ---
-  const handleAddSermon = async (e: React.FormEvent) => {
+  // --- PUBLICATION / SABBATH BULLETIN UPLOAD & DELETE ---
+  const handleUploadPublication = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pubTitle.trim() || !pubFile) return;
+    setSubmitting(true);
+
+    const filePath = `publications/${Date.now()}-${pubFile.name.replace(/\s+/g, '-')}`;
+    const { error: uploadError } = await supabase.storage
+      .from('church-docs')
+      .upload(filePath, pubFile);
+
+    if (uploadError) {
+      alert(`Bulletin upload failed: ${uploadError.message}`);
+      setSubmitting(false);
+      return;
+    }
+
+    const { data: publicUrlData } = supabase.storage.from('church-docs').getPublicUrl(filePath);
+    const sizeKb = Math.max(1, Math.round(pubFile.size / 1024));
+
+    const { error: dbError } = await supabase.from('publications').insert({
+      title: pubTitle.trim(),
+      type: pubType,
+      issue_date: pubIssueDate,
+      summary: pubSummary.trim(),
+      file_url: publicUrlData.publicUrl,
+      file_size: `${sizeKb} KB PDF`,
+    });
+
+    if (dbError) {
+      alert(`Could not save publication: ${dbError.message}`);
+    } else {
+      setPubTitle('');
+      setPubSummary('');
+      setPubFile(null);
+      setShowUploadPub(false);
+      await fetchChurchData();
+      notify('Publication / Sabbath Bulletin uploaded and published.');
+    }
+    setSubmitting(false);
+  };
+
+  const handleDeletePublication = async (pub: Publication) => {
+    if (!window.confirm(`Delete "${pub.title}"? This cannot be undone.`)) return;
+
+    if (!UUID_REGEX.test(pub.id)) {
+      setPublications((prev) => prev.filter((item) => item.id !== pub.id));
+      return;
+    }
+
+    const { error } = await supabase.from('publications').delete().eq('id', pub.id);
+    if (error) {
+      alert(`Error deleting publication: ${error.message}`);
+      return;
+    }
+
+    await deleteDocFileByUrl(pub.fileUrl);
+    setPublications((prev) => prev.filter((item) => item.id !== pub.id));
+    notify('Publication deleted.');
+  };
+
+  // --- SERMON ADD, EDIT & DELETE ---
+  const resetSermonForm = () => {
+    setEditingSerId(null);
+    setSerTitle('');
+    setSerSpeaker('Pastor Dr. Chibwabwa');
+    setSerSeries('Anchored in Unity (2026)');
+    setSerScripture('');
+    setSerDate(new Date().toISOString().split('T')[0]);
+    setSerDuration('45 mins');
+    setSerYoutube('');
+    setSerSummary('');
+    setShowSermonForm(false);
+  };
+
+  const startEditSermon = (sermon: Sermon) => {
+    setEditingSerId(sermon.id);
+    setSerTitle(sermon.title);
+    setSerSpeaker(sermon.speaker);
+    setSerSeries(sermon.series);
+    setSerScripture(sermon.scripture);
+    setSerDate(sermon.date);
+    setSerDuration(sermon.duration);
+    setSerYoutube(sermon.youtubeId || '');
+    setSerSummary(sermon.summary);
+    setShowSermonForm(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSaveSermon = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!serTitle.trim() || !serSpeaker.trim()) return;
     setSubmitting(true);
 
     const cleanYoutubeId = extractYouTubeId(serYoutube);
-
-    const { error } = await supabase.from('sermons').insert({
+    const payload = {
       title: serTitle.trim(),
       speaker: serSpeaker.trim(),
       series: serSeries.trim() || 'Sabbath Divine Service',
@@ -692,18 +949,26 @@ export function App() {
       duration: serDuration.trim() || '45 mins',
       youtube_id: cleanYoutubeId || null,
       summary: serSummary.trim(),
-    });
+    };
 
-    if (error) {
-      alert(`Error saving sermon: ${error.message}`);
+    if (editingSerId && UUID_REGEX.test(editingSerId)) {
+      const { error } = await supabase.from('sermons').update(payload).eq('id', editingSerId);
+      if (error) {
+        alert(`Error updating sermon: ${error.message}`);
+      } else {
+        resetSermonForm();
+        await fetchChurchData();
+        notify('Sermon details updated.');
+      }
     } else {
-      setSerTitle('');
-      setSerScripture('');
-      setSerYoutube('');
-      setSerSummary('');
-      setShowSermonForm(false);
-      await fetchChurchData();
-      notify('Sermon added to the archive.');
+      const { error } = await supabase.from('sermons').insert(payload);
+      if (error) {
+        alert(`Error saving sermon: ${error.message}`);
+      } else {
+        resetSermonForm();
+        await fetchChurchData();
+        notify('Sermon added to the archive.');
+      }
     }
     setSubmitting(false);
   };
@@ -780,11 +1045,18 @@ export function App() {
       s.scripture.toLowerCase().includes(sermonQuery.toLowerCase())
   );
 
+  const filteredProfiles = memberProfiles.filter(
+    (m) =>
+      !officerSearch.trim() ||
+      (m.full_name || '').toLowerCase().includes(officerSearch.toLowerCase()) ||
+      (m.email || '').toLowerCase().includes(officerSearch.toLowerCase())
+  );
+
   const renderBrandLogo = () => {
     if (!logoError) {
       return (
         <img
-       src="/logo.jpg"
+          src="/logo.jpg"
           alt="Ndola Central SDA Church Logo"
           onError={() => setLogoError(true)}
           className="w-12 h-12 rounded-full object-contain bg-white border-2 border-sda-gold p-0.5 shrink-0"
@@ -941,21 +1213,37 @@ export function App() {
               </button>
               <button
                 onClick={() => {
+                  setShowUploadPub(true);
+                  navigateTo('publications');
+                }}
+                className="px-3 py-1.5 rounded-lg bg-sda-green-dark hover:bg-sda-green text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" /> Upload Bulletin
+              </button>
+              <button
+                onClick={() => {
                   setShowUploadReport(true);
                   navigateTo('reports');
                 }}
                 className="px-3 py-1.5 rounded-lg bg-sda-gold hover:bg-sda-gold-light text-sda-green-dark text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
               >
-                <Upload className="w-3.5 h-3.5" /> Upload PDF Report
+                <Upload className="w-3.5 h-3.5" /> Upload Report
               </button>
               <button
                 onClick={() => {
+                  resetSermonForm();
                   setShowSermonForm(true);
                   navigateTo('sermons');
                 }}
                 className="px-3 py-1.5 rounded-lg bg-white border border-sda-green-dark text-sda-green-dark hover:bg-sda-mint text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" /> Add Sermon
+              </button>
+              <button
+                onClick={openOfficersManager}
+                className="px-3 py-1.5 rounded-lg bg-white border border-sda-gold text-sda-green-dark hover:bg-amber-50 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Users className="w-3.5 h-3.5 text-sda-gold" /> Manage Officers
               </button>
             </div>
           </div>
@@ -1075,30 +1363,36 @@ export function App() {
                       View All <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <div className="space-y-3">
-                    {announcements.slice(0, 2).map((ann) => (
-                      <div
-                        key={ann.id}
-                        className="p-4 rounded-xl bg-sda-mint/50 border border-emerald-100 flex items-start gap-3"
-                      >
-                        {ann.imageUrl && (
-                          <img
-                            src={ann.imageUrl}
-                            alt={ann.title}
-                            className="w-16 h-16 rounded-lg object-cover shrink-0 border border-emerald-200"
-                          />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between text-xs mb-1">
-                            <span className="font-bold text-sda-gold">{ann.category}</span>
-                            <span className="text-slate-500">{ann.date}</span>
+                  {announcements.length === 0 ? (
+                    <p className="text-sm text-slate-500 py-6 text-center bg-slate-50 rounded-xl">
+                      No Sabbath announcements posted yet.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {announcements.slice(0, 2).map((ann) => (
+                        <div
+                          key={ann.id}
+                          className="p-4 rounded-xl bg-sda-mint/50 border border-emerald-100 flex items-start gap-3"
+                        >
+                          {ann.imageUrl && (
+                            <img
+                              src={ann.imageUrl}
+                              alt={ann.title}
+                              className="w-16 h-16 rounded-lg object-cover shrink-0 border border-emerald-200"
+                            />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between text-xs mb-1">
+                              <span className="font-bold text-sda-gold">{ann.category}</span>
+                              <span className="text-slate-500">{ann.date}</span>
+                            </div>
+                            <p className="font-bold text-sda-green-dark text-sm">{ann.title}</p>
+                            <p className="text-xs text-slate-600 mt-1 line-clamp-2">{ann.body}</p>
                           </div>
-                          <p className="font-bold text-sda-green-dark text-sm">{ann.title}</p>
-                          <p className="text-xs text-slate-600 mt-1 line-clamp-2">{ann.body}</p>
                         </div>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Next Events Preview */}
@@ -1114,30 +1408,36 @@ export function App() {
                       Full Calendar <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <div className="space-y-3">
-                    {events.slice(0, 2).map((evt) => (
-                      <div
-                        key={evt.id}
-                        className="p-4 rounded-xl bg-sda-gold-pale/40 border border-sda-gold/30 flex items-start gap-3"
-                      >
-                        {evt.imageUrl && (
-                          <img
-                            src={evt.imageUrl}
-                            alt={evt.title}
-                            className="w-16 h-16 rounded-lg object-cover shrink-0 border border-sda-gold/40"
-                          />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between text-xs mb-1">
-                            <span className="font-bold text-sda-green-dark">{evt.date}</span>
-                            <span className="text-sda-gold font-semibold">{evt.time}</span>
+                  {events.length === 0 ? (
+                    <p className="text-sm text-slate-500 py-6 text-center bg-slate-50 rounded-xl">
+                      No upcoming events scheduled yet.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {events.slice(0, 2).map((evt) => (
+                        <div
+                          key={evt.id}
+                          className="p-4 rounded-xl bg-sda-gold-pale/40 border border-sda-gold/30 flex items-start gap-3"
+                        >
+                          {evt.imageUrl && (
+                            <img
+                              src={evt.imageUrl}
+                              alt={evt.title}
+                              className="w-16 h-16 rounded-lg object-cover shrink-0 border border-sda-gold/40"
+                            />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between text-xs mb-1">
+                              <span className="font-bold text-sda-green-dark">{evt.date}</span>
+                              <span className="text-sda-gold font-semibold">{evt.time}</span>
+                            </div>
+                            <p className="font-bold text-sda-green-dark text-sm">{evt.title}</p>
+                            <p className="text-xs text-slate-600 mt-1">{evt.location}</p>
                           </div>
-                          <p className="font-bold text-sda-green-dark text-sm">{evt.title}</p>
-                          <p className="text-xs text-slate-600 mt-1">{evt.location}</p>
                         </div>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             </section>
@@ -1287,20 +1587,25 @@ export function App() {
                 {/* Optional Announcement Photo Upload */}
                 <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-sda-mint hover:bg-emerald-100 text-sda-green-dark font-semibold text-xs cursor-pointer">
-                      <ImagePlus className="w-4 h-4 text-sda-green" />
-                      <span>
-                        {annPhotoFile || (editingAnnImageUrl && !removeExistingAnnPhoto)
-                          ? 'Change Photo'
-                          : 'Attach Photo / Flyer (Optional)'}
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-sda-mint hover:bg-emerald-100 text-sda-green-dark font-semibold text-xs cursor-pointer">
+                        <ImagePlus className="w-4 h-4 text-sda-green" />
+                        <span>
+                          {annPhotoFile || (editingAnnImageUrl && !removeExistingAnnPhoto)
+                            ? 'Change Photo'
+                            : 'Attach Photo / Flyer (Optional)'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) => handleSelectAnnPhoto(e.target.files?.[0] || null)}
+                          className="hidden"
+                        />
+                      </label>
+                      <span className="text-[11px] text-slate-500">
+                        Auto-optimized for fast mobile data loading
                       </span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={(e) => handleSelectAnnPhoto(e.target.files?.[0] || null)}
-                        className="hidden"
-                      />
-                    </label>
+                    </div>
                     {(annPhotoPreview || (editingAnnImageUrl && !removeExistingAnnPhoto)) && (
                       <button
                         type="button"
@@ -1375,85 +1680,91 @@ export function App() {
               )}
             </div>
 
-            <div className="space-y-4">
-              {filteredAnnouncements.map((ann) => (
-                <article
-                  key={ann.id}
-                  className="p-6 rounded-2xl border border-slate-200 bg-white shadow-xs"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                    <div className="flex items-center gap-2">
-                      {ann.pinned && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded bg-sda-gold-pale text-sda-gold text-xs font-bold">
-                          <Pin className="w-3 h-3" /> Pinned
+            {filteredAnnouncements.length === 0 ? (
+              <div className="p-10 rounded-2xl border border-dashed border-slate-300 text-center text-sm text-slate-500">
+                No announcements found matching your view.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {filteredAnnouncements.map((ann) => (
+                  <article
+                    key={ann.id}
+                    className="p-6 rounded-2xl border border-slate-200 bg-white shadow-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                      <div className="flex items-center gap-2">
+                        {ann.pinned && (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded bg-sda-gold-pale text-sda-gold text-xs font-bold">
+                            <Pin className="w-3 h-3" /> Pinned
+                          </span>
+                        )}
+                        <span className="px-2.5 py-0.5 rounded bg-sda-mint text-sda-green-dark text-xs font-bold">
+                          {ann.category}
                         </span>
-                      )}
-                      <span className="px-2.5 py-0.5 rounded bg-sda-mint text-sda-green-dark text-xs font-bold">
-                        {ann.category}
+                      </div>
+                      <span className="text-xs text-slate-500">{ann.date}</span>
+                    </div>
+                    <h2 className="font-serif text-xl font-bold text-sda-green-dark mb-2">
+                      {ann.title}
+                    </h2>
+                    {ann.imageUrl && (
+                      <img
+                        src={ann.imageUrl}
+                        alt={ann.title}
+                        onClick={() => setLightboxImage({ url: ann.imageUrl!, title: ann.title })}
+                        className="w-full max-h-80 object-cover rounded-xl mb-4 border border-slate-100 cursor-zoom-in"
+                        loading="lazy"
+                      />
+                    )}
+                    <p className="text-slate-600 text-sm leading-relaxed mb-4">{ann.body}</p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 text-xs">
+                      <span className="text-slate-500 font-medium">
+                        {ann.contact ? `Contact: ${ann.contact}` : 'Ndola Central Communication Dept.'}
                       </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {isOfficer && (
+                          <>
+                            <button
+                              onClick={() => handleTogglePinAnnouncement(ann)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold cursor-pointer"
+                              title={ann.pinned ? 'Unpin notice' : 'Pin notice to top'}
+                            >
+                              {ann.pinned ? (
+                                <>
+                                  <PinOff className="w-3.5 h-3.5" /> Unpin
+                                </>
+                              ) : (
+                                <>
+                                  <Pin className="w-3.5 h-3.5" /> Pin
+                                </>
+                              )}
+                            </button>
+                            <button
+                              onClick={() => startEditAnnouncement(ann)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" /> Edit
+                            </button>
+                            <button
+                              onClick={() => handleDeleteAnnouncement(ann)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 font-semibold cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" /> Delete
+                            </button>
+                          </>
+                        )}
+                        <button
+                          onClick={() => shareTextOnWhatsApp(ann.title, ann.body)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-sda-green-dark font-semibold cursor-pointer"
+                        >
+                          <Share2 className="w-3.5 h-3.5" /> Share to WhatsApp
+                        </button>
+                      </div>
                     </div>
-                    <span className="text-xs text-slate-500">{ann.date}</span>
-                  </div>
-                  <h2 className="font-serif text-xl font-bold text-sda-green-dark mb-2">
-                    {ann.title}
-                  </h2>
-                  {ann.imageUrl && (
-                    <img
-                      src={ann.imageUrl}
-                      alt={ann.title}
-                      onClick={() => setLightboxImage({ url: ann.imageUrl!, title: ann.title })}
-                      className="w-full max-h-80 object-cover rounded-xl mb-4 border border-slate-100 cursor-zoom-in"
-                      loading="lazy"
-                    />
-                  )}
-                  <p className="text-slate-600 text-sm leading-relaxed mb-4">{ann.body}</p>
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 text-xs">
-                    <span className="text-slate-500 font-medium">
-                      {ann.contact ? `Contact: ${ann.contact}` : 'Ndola Central Communication Dept.'}
-                    </span>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {isOfficer && (
-                        <>
-                          <button
-                            onClick={() => handleTogglePinAnnouncement(ann)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold cursor-pointer"
-                            title={ann.pinned ? 'Unpin notice' : 'Pin notice to top'}
-                          >
-                            {ann.pinned ? (
-                              <>
-                                <PinOff className="w-3.5 h-3.5" /> Unpin
-                              </>
-                            ) : (
-                              <>
-                                <Pin className="w-3.5 h-3.5" /> Pin
-                              </>
-                            )}
-                          </button>
-                          <button
-                            onClick={() => startEditAnnouncement(ann)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" /> Edit
-                          </button>
-                          <button
-                            onClick={() => handleDeleteAnnouncement(ann)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 font-semibold cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" /> Delete
-                          </button>
-                        </>
-                      )}
-                      <button
-                        onClick={() => shareTextOnWhatsApp(ann.title, ann.body)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-sda-green-dark font-semibold cursor-pointer"
-                      >
-                        <Share2 className="w-3.5 h-3.5" /> Share to WhatsApp
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              ))}
-            </div>
+                  </article>
+                ))}
+              </div>
+            )}
           </section>
         )}
 
@@ -1608,59 +1919,65 @@ export function App() {
               </form>
             )}
 
-            <div className="space-y-4">
-              {reports.map((rep) => {
-                const locked = rep.restricted && !isMemberLoggedIn;
-                return (
-                  <div
-                    key={rep.id}
-                    className="p-6 rounded-2xl border border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2 mb-1">
-                        <span className="px-2.5 py-0.5 rounded bg-sda-mint text-sda-green-dark text-xs font-bold">
-                          {rep.quarter}
-                        </span>
-                        <span className="text-xs font-semibold text-sda-gold">{rep.category}</span>
+            {reports.length === 0 ? (
+              <div className="p-10 rounded-2xl border border-dashed border-slate-300 text-center text-sm text-slate-500">
+                No quarterly or annual reports uploaded yet.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {reports.map((rep) => {
+                  const locked = rep.restricted && !isMemberLoggedIn;
+                  return (
+                    <div
+                      key={rep.id}
+                      className="p-6 rounded-2xl border border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                    >
+                      <div>
+                        <div className="flex items-center gap-2 mb-1">
+                          <span className="px-2.5 py-0.5 rounded bg-sda-mint text-sda-green-dark text-xs font-bold">
+                            {rep.quarter}
+                          </span>
+                          <span className="text-xs font-semibold text-sda-gold">{rep.category}</span>
+                        </div>
+                        <h2 className="font-bold text-lg text-sda-green-dark">{rep.title}</h2>
+                        <p className="text-sm text-slate-600 mt-1">{rep.summary}</p>
                       </div>
-                      <h2 className="font-bold text-lg text-sda-green-dark">{rep.title}</h2>
-                      <p className="text-sm text-slate-600 mt-1">{rep.summary}</p>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {locked ? (
+                          <button
+                            onClick={() => setShowAuthModal(true)}
+                            className="px-4 py-2.5 rounded-xl bg-slate-100 text-slate-600 font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Lock className="w-3.5 h-3.5 text-sda-gold" /> Members Only
+                          </button>
+                        ) : rep.fileUrl ? (
+                          <a
+                            href={rep.fileUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="px-4 py-2.5 rounded-xl bg-sda-green-dark text-white font-semibold text-xs inline-flex items-center gap-1.5"
+                          >
+                            <Download className="w-3.5 h-3.5" /> Download ({rep.fileSize})
+                          </a>
+                        ) : (
+                          <span className="px-4 py-2.5 rounded-xl bg-sda-mint text-sda-green-dark font-semibold text-xs inline-flex items-center gap-1.5">
+                            <Unlock className="w-3.5 h-3.5" /> Ready ({rep.fileSize})
+                          </span>
+                        )}
+                        {isOfficer && (
+                          <button
+                            onClick={() => handleDeleteReport(rep)}
+                            className="px-3 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Delete
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {locked ? (
-                        <button
-                          onClick={() => setShowAuthModal(true)}
-                          className="px-4 py-2.5 rounded-xl bg-slate-100 text-slate-600 font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Lock className="w-3.5 h-3.5 text-sda-gold" /> Members Only
-                        </button>
-                      ) : rep.fileUrl ? (
-                        <a
-                          href={rep.fileUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="px-4 py-2.5 rounded-xl bg-sda-green-dark text-white font-semibold text-xs inline-flex items-center gap-1.5"
-                        >
-                          <Download className="w-3.5 h-3.5" /> Download ({rep.fileSize})
-                        </a>
-                      ) : (
-                        <span className="px-4 py-2.5 rounded-xl bg-sda-mint text-sda-green-dark font-semibold text-xs inline-flex items-center gap-1.5">
-                          <Unlock className="w-3.5 h-3.5" /> Ready ({rep.fileSize})
-                        </span>
-                      )}
-                      {isOfficer && (
-                        <button
-                          onClick={() => handleDeleteReport(rep)}
-                          className="px-3 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" /> Delete
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </section>
         )}
 
@@ -1768,20 +2085,25 @@ export function App() {
                 {/* Optional Event Photo / Poster Upload */}
                 <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-sda-mint hover:bg-emerald-100 text-sda-green-dark font-semibold text-xs cursor-pointer">
-                      <ImagePlus className="w-4 h-4 text-sda-green" />
-                      <span>
-                        {evtPhotoFile || (editingEvtImageUrl && !removeExistingEvtPhoto)
-                          ? 'Change Event Photo'
-                          : 'Attach Event Photo / Poster (Optional)'}
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-sda-mint hover:bg-emerald-100 text-sda-green-dark font-semibold text-xs cursor-pointer">
+                        <ImagePlus className="w-4 h-4 text-sda-green" />
+                        <span>
+                          {evtPhotoFile || (editingEvtImageUrl && !removeExistingEvtPhoto)
+                            ? 'Change Event Photo'
+                            : 'Attach Event Photo / Poster (Optional)'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) => handleSelectEvtPhoto(e.target.files?.[0] || null)}
+                          className="hidden"
+                        />
+                      </label>
+                      <span className="text-[11px] text-slate-500">
+                        Auto-optimized for fast mobile data loading
                       </span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={(e) => handleSelectEvtPhoto(e.target.files?.[0] || null)}
-                        className="hidden"
-                      />
-                    </label>
+                    </div>
                     {(evtPhotoPreview || (editingEvtImageUrl && !removeExistingEvtPhoto)) && (
                       <button
                         type="button"
@@ -1827,94 +2149,176 @@ export function App() {
               />
             </div>
 
-            <div className="space-y-4">
-              {filteredEvents.map((evt) => (
-                <div
-                  key={evt.id}
-                  className="p-6 rounded-2xl border border-slate-200 bg-white flex flex-col md:flex-row md:items-center justify-between gap-4"
-                >
-                  <div className="flex flex-col sm:flex-row items-start gap-4 flex-1">
-                    {evt.imageUrl && (
-                      <img
-                        src={evt.imageUrl}
-                        alt={evt.title}
-                        onClick={() => setLightboxImage({ url: evt.imageUrl!, title: evt.title })}
-                        className="w-full sm:w-44 h-36 object-cover rounded-xl border border-slate-100 shrink-0 cursor-zoom-in"
-                        loading="lazy"
-                      />
-                    )}
-                    <div className="space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-                        <span className="px-2.5 py-1 rounded bg-sda-green-dark text-white">
-                          {evt.date}
-                        </span>
-                        <span className="px-2.5 py-1 rounded bg-sda-gold-pale text-sda-gold">
-                          {evt.category}
-                        </span>
-                        <span className="text-slate-500">{evt.time}</span>
+            {filteredEvents.length === 0 ? (
+              <div className="p-10 rounded-2xl border border-dashed border-slate-300 text-center text-sm text-slate-500">
+                No upcoming events scheduled yet.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {filteredEvents.map((evt) => (
+                  <div
+                    key={evt.id}
+                    className="p-6 rounded-2xl border border-slate-200 bg-white flex flex-col md:flex-row md:items-center justify-between gap-4"
+                  >
+                    <div className="flex flex-col sm:flex-row items-start gap-4 flex-1">
+                      {evt.imageUrl && (
+                        <img
+                          src={evt.imageUrl}
+                          alt={evt.title}
+                          onClick={() => setLightboxImage({ url: evt.imageUrl!, title: evt.title })}
+                          className="w-full sm:w-44 h-36 object-cover rounded-xl border border-slate-100 shrink-0 cursor-zoom-in"
+                          loading="lazy"
+                        />
+                      )}
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                          <span className="px-2.5 py-1 rounded bg-sda-green-dark text-white">
+                            {evt.date}
+                          </span>
+                          <span className="px-2.5 py-1 rounded bg-sda-gold-pale text-sda-gold">
+                            {evt.category}
+                          </span>
+                          <span className="text-slate-500">{evt.time}</span>
+                        </div>
+                        <h2 className="font-serif text-xl font-bold text-sda-green-dark">
+                          {evt.title}
+                        </h2>
+                        <p className="text-sm text-slate-600">{evt.description}</p>
+                        <p className="text-xs text-slate-500 flex items-center gap-1">
+                          <MapPin className="w-3.5 h-3.5 text-sda-gold" /> {evt.location}
+                        </p>
                       </div>
-                      <h2 className="font-serif text-xl font-bold text-sda-green-dark">{evt.title}</h2>
-                      <p className="text-sm text-slate-600">{evt.description}</p>
-                      <p className="text-xs text-slate-500 flex items-center gap-1">
-                        <MapPin className="w-3.5 h-3.5 text-sda-gold" /> {evt.location}
-                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {isOfficer && (
+                        <>
+                          <button
+                            onClick={() => startEditEvent(evt)}
+                            className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" /> Edit
+                          </button>
+                          <button
+                            onClick={() => handleDeleteEvent(evt)}
+                            className="px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Delete
+                          </button>
+                        </>
+                      )}
+                      <button
+                        onClick={() =>
+                          shareTextOnWhatsApp(
+                            evt.title,
+                            `${evt.date} at ${evt.time} (${evt.location})\n${evt.description}`
+                          )
+                        }
+                        className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-sda-green-dark font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5" /> WhatsApp
+                      </button>
+                      <button
+                        onClick={() =>
+                          downloadCalendarEvent(evt.title, evt.date, evt.location, evt.description)
+                        }
+                        className="px-3.5 py-2 rounded-xl border border-sda-green-dark text-sda-green-dark hover:bg-sda-mint font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Calendar className="w-3.5 h-3.5" /> Calendar
+                      </button>
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {isOfficer && (
-                      <>
-                        <button
-                          onClick={() => startEditEvent(evt)}
-                          className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" /> Edit
-                        </button>
-                        <button
-                          onClick={() => handleDeleteEvent(evt)}
-                          className="px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" /> Delete
-                        </button>
-                      </>
-                    )}
-                    <button
-                      onClick={() =>
-                        shareTextOnWhatsApp(
-                          evt.title,
-                          `${evt.date} at ${evt.time} (${evt.location})\n${evt.description}`
-                        )
-                      }
-                      className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-sda-green-dark font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Share2 className="w-3.5 h-3.5" /> WhatsApp
-                    </button>
-                    <button
-                      onClick={() =>
-                        downloadCalendarEvent(evt.title, evt.date, evt.location, evt.description)
-                      }
-                      className="px-3.5 py-2 rounded-xl border border-sda-green-dark text-sda-green-dark hover:bg-sda-mint font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Calendar className="w-3.5 h-3.5" /> Calendar
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </section>
         )}
 
         {activePage === 'publications' && (
           <section className="py-12 px-4 max-w-5xl mx-auto">
-            <div className="mb-8">
-              <span className="text-xs font-bold uppercase tracking-wider text-sda-gold">
-                Reading Room &amp; Heritage
-              </span>
-              <h1 className="font-serif text-3xl font-bold text-sda-green-dark">
-                Publications &amp; Study Guides
-              </h1>
+            <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
+              <div>
+                <span className="text-xs font-bold uppercase tracking-wider text-sda-gold">
+                  Reading Room &amp; Heritage
+                </span>
+                <h1 className="font-serif text-3xl font-bold text-sda-green-dark">
+                  Publications &amp; Sabbath Bulletins
+                </h1>
+              </div>
+              {isOfficer && (
+                <button
+                  onClick={() => setShowUploadPub(!showUploadPub)}
+                  className="px-4 py-2.5 rounded-xl bg-sda-green-dark text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Upload className="w-4 h-4" />
+                  {showUploadPub ? 'Close Form' : 'Upload Bulletin / PDF'}
+                </button>
+              )}
             </div>
+
+            {isOfficer && showUploadPub && (
+              <form
+                onSubmit={handleUploadPublication}
+                className="mb-8 p-6 rounded-2xl bg-sda-gold-pale border border-sda-gold space-y-4"
+              >
+                <h2 className="font-bold text-sda-green-dark">
+                  Upload Weekly Sabbath Bulletin or Newsletter (PDF)
+                </h2>
+                <div className="grid sm:grid-cols-3 gap-4">
+                  <input
+                    type="text"
+                    placeholder="Title (e.g. Sabbath Bulletin - Dec 12)"
+                    value={pubTitle}
+                    onChange={(e) => setPubTitle(e.target.value)}
+                    className="px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
+                    required
+                  />
+                  <select
+                    value={pubType}
+                    onChange={(e) => setPubType(e.target.value as Publication['type'])}
+                    className="px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
+                  >
+                    <option value="Sabbath Bulletin">Sabbath Bulletin</option>
+                    <option value="Newsletter">Newsletter</option>
+                    <option value="Study Guide">Study Guide</option>
+                  </select>
+                  <input
+                    type="date"
+                    value={pubIssueDate}
+                    onChange={(e) => setPubIssueDate(e.target.value)}
+                    className="px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
+                    required
+                  />
+                </div>
+                <textarea
+                  rows={2}
+                  placeholder="Brief summary of this bulletin or issue..."
+                  value={pubSummary}
+                  onChange={(e) => setPubSummary(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
+                  required
+                />
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <input
+                    type="file"
+                    accept="application/pdf"
+                    onChange={(e) => setPubFile(e.target.files?.[0] || null)}
+                    className="text-xs text-slate-700"
+                    required
+                  />
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="px-5 py-2.5 rounded-lg bg-sda-green-dark text-white font-semibold text-sm inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                    Publish Bulletin
+                  </button>
+                </div>
+              </form>
+            )}
+
             <div className="grid md:grid-cols-2 gap-6">
-              {PUBLICATIONS.map((pub) => (
+              {publications.map((pub) => (
                 <div
                   key={pub.id}
                   className={`p-6 rounded-2xl border flex flex-col justify-between ${
@@ -1933,30 +2337,50 @@ export function App() {
                     </h2>
                     <p className="text-sm text-slate-600 leading-relaxed mb-4">{pub.summary}</p>
                   </div>
-                  {pub.isFeaturedHistory ? (
-                    <button
-                      onClick={() => setShowHistoryModal(true)}
-                      className="px-4 py-2.5 rounded-xl bg-sda-green-dark text-white font-semibold text-xs inline-flex items-center gap-2 w-fit cursor-pointer"
-                    >
-                      <BookOpen className="w-4 h-4" /> Read Full Church History
-                    </button>
-                  ) : pub.externalUrl ? (
-                    <a
-                      href={pub.externalUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="px-4 py-2.5 rounded-xl bg-sda-mint text-sda-green-dark font-semibold text-xs inline-flex items-center gap-2 w-fit"
-                    >
-                      <ExternalLink className="w-4 h-4" /> Open Study Resource
-                    </a>
-                  ) : (
-                    <button
-                      onClick={() => navigateTo('announcements')}
-                      className="px-4 py-2.5 rounded-xl bg-sda-mint text-sda-green-dark font-semibold text-xs inline-flex items-center gap-2 w-fit cursor-pointer"
-                    >
-                      <FileText className="w-4 h-4" /> View Sabbath Notices
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {pub.isFeaturedHistory ? (
+                      <button
+                        onClick={() => setShowHistoryModal(true)}
+                        className="px-4 py-2.5 rounded-xl bg-sda-green-dark text-white font-semibold text-xs inline-flex items-center gap-2 cursor-pointer"
+                      >
+                        <BookOpen className="w-4 h-4" /> Read Full Church History
+                      </button>
+                    ) : pub.fileUrl ? (
+                      <a
+                        href={pub.fileUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="px-4 py-2.5 rounded-xl bg-sda-green-dark text-white font-semibold text-xs inline-flex items-center gap-2"
+                      >
+                        <Download className="w-4 h-4" /> Download PDF ({pub.fileSize || 'PDF'})
+                      </a>
+                    ) : pub.externalUrl ? (
+                      <a
+                        href={pub.externalUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="px-4 py-2.5 rounded-xl bg-sda-mint text-sda-green-dark font-semibold text-xs inline-flex items-center gap-2"
+                      >
+                        <ExternalLink className="w-4 h-4" /> Open Study Resource
+                      </a>
+                    ) : (
+                      <button
+                        onClick={() => navigateTo('announcements')}
+                        className="px-4 py-2.5 rounded-xl bg-sda-mint text-sda-green-dark font-semibold text-xs inline-flex items-center gap-2 cursor-pointer"
+                      >
+                        <FileText className="w-4 h-4" /> View Sabbath Notices
+                      </button>
+                    )}
+
+                    {isOfficer && UUID_REGEX.test(pub.id) && (
+                      <button
+                        onClick={() => handleDeletePublication(pub)}
+                        className="px-3 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Delete
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -2069,7 +2493,14 @@ export function App() {
               <div className="flex flex-wrap items-center gap-2">
                 {isOfficer && (
                   <button
-                    onClick={() => setShowSermonForm(!showSermonForm)}
+                    onClick={() => {
+                      if (showSermonForm) {
+                        resetSermonForm();
+                      } else {
+                        resetSermonForm();
+                        setShowSermonForm(true);
+                      }
+                    }}
                     className="px-4 py-2 rounded-xl bg-sda-green-dark text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                   >
                     <Plus className="w-4 h-4" />
@@ -2092,10 +2523,21 @@ export function App() {
 
             {isOfficer && showSermonForm && (
               <form
-                onSubmit={handleAddSermon}
+                onSubmit={handleSaveSermon}
                 className="mb-8 p-6 rounded-2xl bg-sda-gold-pale border border-sda-gold space-y-4"
               >
-                <h2 className="font-bold text-sda-green-dark">Add Sermon to Archive</h2>
+                <div className="flex items-center justify-between">
+                  <h2 className="font-bold text-sda-green-dark">
+                    {editingSerId ? 'Edit Sermon Details' : 'Add Sermon to Archive'}
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={resetSermonForm}
+                    className="text-xs text-slate-600 hover:text-slate-900 underline cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
                 <div className="grid sm:grid-cols-3 gap-4">
                   <input
                     type="text"
@@ -2164,7 +2606,7 @@ export function App() {
                   className="px-5 py-2.5 rounded-lg bg-sda-green-dark text-white font-semibold text-sm inline-flex items-center gap-2 cursor-pointer"
                 >
                   {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-                  Publish Sermon
+                  {editingSerId ? 'Save Sermon Changes' : 'Publish Sermon'}
                 </button>
               </form>
             )}
@@ -2217,55 +2659,69 @@ export function App() {
               />
             </div>
 
-            <div className="space-y-4">
-              {filteredSermons.map((sermon) => (
-                <div
-                  key={sermon.id}
-                  className="p-6 rounded-2xl border border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                >
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs font-bold mb-1">
-                      <span className="text-sda-gold">{sermon.series}</span>
-                      <span className="text-slate-400">•</span>
-                      <span className="text-sda-green">{sermon.scripture}</span>
-                      <span className="text-slate-400">•</span>
-                      <span className="text-slate-500">{sermon.date}</span>
+            {filteredSermons.length === 0 ? (
+              <div className="p-10 rounded-2xl border border-dashed border-slate-300 text-center text-sm text-slate-500">
+                No sermons posted yet.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {filteredSermons.map((sermon) => (
+                  <div
+                    key={sermon.id}
+                    className="p-6 rounded-2xl border border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-bold mb-1">
+                        <span className="text-sda-gold">{sermon.series}</span>
+                        <span className="text-slate-400">•</span>
+                        <span className="text-sda-green">{sermon.scripture}</span>
+                        <span className="text-slate-400">•</span>
+                        <span className="text-slate-500">{sermon.date}</span>
+                      </div>
+                      <h2 className="font-serif text-xl font-bold text-sda-green-dark">
+                        {sermon.title}
+                      </h2>
+                      <p className="text-xs font-semibold text-slate-700 mt-0.5">
+                        Speaker: {sermon.speaker} ({sermon.duration})
+                      </p>
+                      <p className="text-sm text-slate-600 mt-2">{sermon.summary}</p>
                     </div>
-                    <h2 className="font-serif text-xl font-bold text-sda-green-dark">
-                      {sermon.title}
-                    </h2>
-                    <p className="text-xs font-semibold text-slate-700 mt-0.5">
-                      Speaker: {sermon.speaker} ({sermon.duration})
-                    </p>
-                    <p className="text-sm text-slate-600 mt-2">{sermon.summary}</p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {isOfficer && (
-                      <button
-                        onClick={() => handleDeleteSermon(sermon)}
-                        className="px-3 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" /> Delete
-                      </button>
-                    )}
-                    <button
-                      onClick={() => setActiveSermon(sermon)}
-                      className="px-4 py-2.5 rounded-xl bg-sda-green-dark text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
-                    >
-                      {audioOnlyMode ? (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {isOfficer && (
                         <>
-                          <Headphones className="w-4 h-4" /> Listen / Notes
-                        </>
-                      ) : (
-                        <>
-                          <Play className="w-4 h-4" /> Watch Sermon
+                          <button
+                            onClick={() => startEditSermon(sermon)}
+                            className="px-3 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" /> Edit
+                          </button>
+                          <button
+                            onClick={() => handleDeleteSermon(sermon)}
+                            className="px-3 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Delete
+                          </button>
                         </>
                       )}
-                    </button>
+                      <button
+                        onClick={() => setActiveSermon(sermon)}
+                        className="px-4 py-2.5 rounded-xl bg-sda-green-dark text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {audioOnlyMode ? (
+                          <>
+                            <Headphones className="w-4 h-4" /> Listen / Notes
+                          </>
+                        ) : (
+                          <>
+                            <Play className="w-4 h-4" /> Watch Sermon
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </section>
         )}
       </main>
@@ -2298,13 +2754,142 @@ export function App() {
         </div>
       )}
 
+      {/* Manage Church Officers Modal */}
+      {showOfficersModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white max-w-2xl w-full max-h-[85vh] flex flex-col rounded-2xl p-6 shadow-2xl border-t-4 border-sda-gold">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3 mb-4">
+              <div>
+                <h2 className="font-serif text-2xl font-bold text-sda-green-dark">
+                  Manage Church Officers &amp; Roles
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Assign Clerk, Elder, or Admin permissions to registered church members.
+                </p>
+              </div>
+              <button
+                onClick={() => setShowOfficersModal(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="relative mb-4">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+              <input
+                type="text"
+                placeholder="Search registered members by name or email..."
+                value={officerSearch}
+                onChange={(e) => setOfficerSearch(e.target.value)}
+                className="w-full pl-10 pr-4 py-2 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
+              {loadingProfiles ? (
+                <div className="py-10 text-center text-sm text-slate-500 flex items-center justify-center gap-2">
+                  <Loader2 className="w-4 h-4 animate-spin" /> Loading registered accounts...
+                </div>
+              ) : filteredProfiles.length === 0 ? (
+                <p className="py-8 text-center text-sm text-slate-500">
+                  No matching member accounts found.
+                </p>
+              ) : (
+                filteredProfiles.map((member) => {
+                  const isSelf = member.id === session?.user?.id;
+                  return (
+                    <div
+                      key={member.id}
+                      className="p-3.5 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div>
+                        <p className="font-bold text-sm text-sda-green-dark">
+                          {member.full_name || 'Church Member'}{' '}
+                          {isSelf && (
+                            <span className="text-xs font-normal text-slate-400">(You)</span>
+                          )}
+                        </p>
+                        <p className="text-xs text-slate-500">{member.email || 'Registered user'}</p>
+                      </div>
+                      <select
+                        value={member.role}
+                        disabled={isSelf}
+                        onChange={(e) =>
+                          handleChangeMemberRole(
+                            member.id,
+                            e.target.value as 'member' | 'clerk' | 'elder' | 'admin'
+                          )
+                        }
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-sda-green-dark disabled:opacity-60"
+                      >
+                        <option value="member">Member (View Reports)</option>
+                        <option value="clerk">Church Clerk (Full Edit)</option>
+                        <option value="elder">Serving Elder (Full Edit)</option>
+                        <option value="admin">Website Admin (Full Edit)</option>
+                      </select>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Password Recovery Modal (Opened from Reset Email Link) */}
+      {showResetPasswordModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white max-w-md w-full rounded-2xl p-6 sm:p-8 shadow-2xl border-t-4 border-sda-gold">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="font-serif text-2xl font-bold text-sda-green-dark flex items-center gap-2">
+                <KeyRound className="w-5 h-5 text-sda-gold" /> Set New Password
+              </h2>
+              <button
+                onClick={() => setShowResetPasswordModal(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleCompletePasswordReset} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  New Password (Minimum 6 characters)
+                </label>
+                <input
+                  type="password"
+                  placeholder="Enter your new password"
+                  value={newAccountPassword}
+                  onChange={(e) => setNewAccountPassword(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+                  required
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={updatingPassword}
+                className="w-full py-3 rounded-xl bg-sda-green-dark hover:bg-sda-green text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {updatingPassword && <Loader2 className="w-4 h-4 animate-spin" />}
+                Save New Password
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Live Supabase Authentication Modal */}
       {showAuthModal && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <div className="bg-white max-w-md w-full rounded-2xl p-6 sm:p-8 shadow-2xl border-t-4 border-sda-gold">
             <div className="flex items-center justify-between mb-4">
               <h2 className="font-serif text-2xl font-bold text-sda-green-dark">
-                {authMode === 'signin' ? 'Member & Officer Sign In' : 'Create Member Account'}
+                {authMode === 'signin'
+                  ? 'Member & Officer Sign In'
+                  : authMode === 'signup'
+                    ? 'Create Member Account'
+                    : 'Reset Your Password'}
               </h2>
               <button
                 onClick={() => setShowAuthModal(false)}
@@ -2339,17 +2924,34 @@ export function App() {
                   required
                 />
               </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Password</label>
-                <input
-                  type="password"
-                  placeholder="Minimum 6 characters"
-                  value={authPassword}
-                  onChange={(e) => setAuthPassword(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
-                  required
-                />
-              </div>
+
+              {authMode !== 'forgot' && (
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-bold text-slate-700">Password</label>
+                    {authMode === 'signin' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthMode('forgot');
+                          setAuthMessage('');
+                        }}
+                        className="text-xs font-semibold text-sda-green hover:underline cursor-pointer"
+                      >
+                        Forgot Password?
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    placeholder="Minimum 6 characters"
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+                    required
+                  />
+                </div>
+              )}
 
               {authMessage && (
                 <p className="text-xs font-medium text-sda-green-dark bg-sda-mint p-3 rounded-lg">
@@ -2363,13 +2965,17 @@ export function App() {
                 className="w-full py-3 rounded-xl bg-sda-green-dark hover:bg-sda-green text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
               >
                 {authLoading && <Loader2 className="w-4 h-4 animate-spin" />}
-                {authMode === 'signin' ? 'Sign In' : 'Register Account'}
+                {authMode === 'signin'
+                  ? 'Sign In'
+                  : authMode === 'signup'
+                    ? 'Register Account'
+                    : 'Send Password Reset Link'}
               </button>
             </form>
 
-            <div className="mt-4 pt-4 border-t border-slate-100 text-center text-xs text-slate-600">
+            <div className="mt-4 pt-4 border-t border-slate-100 text-center text-xs text-slate-600 space-y-1.5">
               {authMode === 'signin' ? (
-                <>
+                <p>
                   First time here?{' '}
                   <button
                     onClick={() => {
@@ -2380,10 +2986,10 @@ export function App() {
                   >
                     Create a Member Account
                   </button>
-                </>
+                </p>
               ) : (
-                <>
-                  Already registered?{' '}
+                <p>
+                  Remembered your password?{' '}
                   <button
                     onClick={() => {
                       setAuthMode('signin');
@@ -2391,9 +2997,9 @@ export function App() {
                     }}
                     className="font-bold text-sda-green-dark underline cursor-pointer"
                   >
-                    Sign In
+                    Back to Sign In
                   </button>
-                </>
+                </p>
               )}
             </div>
           </div>

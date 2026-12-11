@@ -65,6 +65,8 @@ export interface Publication {
   issueDate: string;
   summary: string;
   externalUrl?: string;
+  fileUrl?: string;
+  fileSize?: string;
   isFeaturedHistory?: boolean;
 }
 
