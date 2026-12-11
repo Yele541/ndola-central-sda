@@ -11,6 +11,7 @@ import {
   ExternalLink,
   FileText,
   Headphones,
+  ImagePlus,
   Loader2,
   Lock,
   LogOut,
@@ -71,10 +72,31 @@ function extractYouTubeId(input: string): string {
   return match ? match[1] : trimmed;
 }
 
+async function uploadMediaPhoto(folder: 'announcements' | 'events', file: File): Promise<string> {
+  const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '-');
+  const filePath = `${folder}/${Date.now()}-${cleanName}`;
+  const { error } = await supabase.storage.from('church-media').upload(filePath, file);
+  if (error) {
+    throw new Error(error.message);
+  }
+  const { data } = supabase.storage.from('church-media').getPublicUrl(filePath);
+  return data.publicUrl;
+}
+
+async function deleteMediaPhotoByUrl(imageUrl?: string) {
+  if (!imageUrl || !imageUrl.includes('/church-media/')) return;
+  const storagePath = imageUrl.split('/church-media/')[1];
+  if (storagePath) {
+    await supabase.storage.from('church-media').remove([decodeURIComponent(storagePath)]);
+  }
+}
+
 export function App() {
   const [activePage, setActivePage] = useState<PageRoute>('home');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string>('');
+  const [logoError, setLogoError] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; title: string } | null>(null);
 
   // Live Supabase Auth & Role State
   const [session, setSession] = useState<Session | null>(null);
@@ -96,21 +118,29 @@ export function App() {
   const [dbConnected, setDbConnected] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  // Announcement Form & Filter State
+  // Announcement Form & Photo State
   const [annFilter, setAnnFilter] = useState<string>('All');
   const [annQuery, setAnnQuery] = useState('');
   const [showAnnForm, setShowAnnForm] = useState(false);
   const [editingAnnId, setEditingAnnId] = useState<string | null>(null);
+  const [editingAnnImageUrl, setEditingAnnImageUrl] = useState<string | undefined>(undefined);
+  const [removeExistingAnnPhoto, setRemoveExistingAnnPhoto] = useState(false);
+  const [annPhotoFile, setAnnPhotoFile] = useState<File | null>(null);
+  const [annPhotoPreview, setAnnPhotoPreview] = useState<string>('');
   const [newTitle, setNewTitle] = useState('');
   const [newCategory, setNewCategory] = useState<Announcement['category']>('General');
   const [newBody, setNewBody] = useState('');
   const [newContact, setNewContact] = useState('');
   const [newPinned, setNewPinned] = useState(true);
 
-  // Event Form & Filter State
+  // Event Form & Photo State
   const [evtQuery, setEvtQuery] = useState('');
   const [showEvtForm, setShowEvtForm] = useState(false);
   const [editingEvtId, setEditingEvtId] = useState<string | null>(null);
+  const [editingEvtImageUrl, setEditingEvtImageUrl] = useState<string | undefined>(undefined);
+  const [removeExistingEvtPhoto, setRemoveExistingEvtPhoto] = useState(false);
+  const [evtPhotoFile, setEvtPhotoFile] = useState<File | null>(null);
+  const [evtPhotoPreview, setEvtPhotoPreview] = useState<string>('');
   const [evtTitle, setEvtTitle] = useState('');
   const [evtDate, setEvtDate] = useState('');
   const [evtTime, setEvtTime] = useState('09:00 AM');
@@ -198,6 +228,7 @@ export function App() {
               pinned: row.pinned,
               body: row.body,
               contact: row.contact || undefined,
+              imageUrl: row.image_url || undefined,
             }))
           );
         }
@@ -214,6 +245,7 @@ export function App() {
             location: row.location,
             category: row.category,
             description: row.description,
+            imageUrl: row.image_url || undefined,
           }))
         );
       }
@@ -321,9 +353,21 @@ export function App() {
     notify('Signed out.');
   };
 
-  // --- ANNOUNCEMENT CRUD ---
+  // --- ANNOUNCEMENT CRUD + PHOTO ---
+  const handleSelectAnnPhoto = (file: File | null) => {
+    if (annPhotoPreview) URL.revokeObjectURL(annPhotoPreview);
+    setAnnPhotoFile(file);
+    setAnnPhotoPreview(file ? URL.createObjectURL(file) : '');
+    if (file) setRemoveExistingAnnPhoto(false);
+  };
+
   const resetAnnForm = () => {
+    if (annPhotoPreview) URL.revokeObjectURL(annPhotoPreview);
     setEditingAnnId(null);
+    setEditingAnnImageUrl(undefined);
+    setRemoveExistingAnnPhoto(false);
+    setAnnPhotoFile(null);
+    setAnnPhotoPreview('');
     setNewTitle('');
     setNewCategory('General');
     setNewBody('');
@@ -333,7 +377,12 @@ export function App() {
   };
 
   const startEditAnnouncement = (ann: Announcement) => {
+    if (annPhotoPreview) URL.revokeObjectURL(annPhotoPreview);
     setEditingAnnId(ann.id);
+    setEditingAnnImageUrl(ann.imageUrl);
+    setRemoveExistingAnnPhoto(false);
+    setAnnPhotoFile(null);
+    setAnnPhotoPreview('');
     setNewTitle(ann.title);
     setNewCategory(ann.category);
     setNewBody(ann.body);
@@ -348,37 +397,56 @@ export function App() {
     if (!newTitle.trim() || !newBody.trim()) return;
     setSubmitting(true);
 
-    const payload = {
-      title: newTitle.trim(),
-      category: newCategory,
-      body: newBody.trim(),
-      contact: newContact.trim() || 'Church Clerk Office',
-      pinned: newPinned,
-    };
+    try {
+      let finalImageUrl: string | null = editingAnnImageUrl || null;
 
-    if (editingAnnId && UUID_REGEX.test(editingAnnId)) {
-      const { error } = await supabase
-        .from('announcements')
-        .update(payload)
-        .eq('id', editingAnnId);
-
-      if (error) {
-        alert(`Error updating announcement: ${error.message}`);
-      } else {
-        resetAnnForm();
-        await fetchChurchData();
-        notify('Announcement updated.');
+      if (annPhotoFile) {
+        finalImageUrl = await uploadMediaPhoto('announcements', annPhotoFile);
+        if (editingAnnImageUrl) {
+          await deleteMediaPhotoByUrl(editingAnnImageUrl);
+        }
+      } else if (removeExistingAnnPhoto) {
+        if (editingAnnImageUrl) {
+          await deleteMediaPhotoByUrl(editingAnnImageUrl);
+        }
+        finalImageUrl = null;
       }
-    } else {
-      const { error } = await supabase.from('announcements').insert(payload);
 
-      if (error) {
-        alert(`Error saving announcement: ${error.message}`);
+      const payload = {
+        title: newTitle.trim(),
+        category: newCategory,
+        body: newBody.trim(),
+        contact: newContact.trim() || 'Church Clerk Office',
+        pinned: newPinned,
+        image_url: finalImageUrl,
+      };
+
+      if (editingAnnId && UUID_REGEX.test(editingAnnId)) {
+        const { error } = await supabase
+          .from('announcements')
+          .update(payload)
+          .eq('id', editingAnnId);
+
+        if (error) {
+          alert(`Error updating announcement: ${error.message}`);
+        } else {
+          resetAnnForm();
+          await fetchChurchData();
+          notify('Announcement updated.');
+        }
       } else {
-        resetAnnForm();
-        await fetchChurchData();
-        notify('Announcement published to the live website.');
+        const { error } = await supabase.from('announcements').insert(payload);
+
+        if (error) {
+          alert(`Error saving announcement: ${error.message}`);
+        } else {
+          resetAnnForm();
+          await fetchChurchData();
+          notify('Announcement published to the live website.');
+        }
       }
+    } catch (err) {
+      alert(`Photo upload error: ${err instanceof Error ? err.message : 'Unknown error'}`);
     }
     setSubmitting(false);
   };
@@ -417,14 +485,27 @@ export function App() {
     if (error) {
       alert(`Error deleting announcement: ${error.message}`);
     } else {
+      await deleteMediaPhotoByUrl(ann.imageUrl);
       setAnnouncements((prev) => prev.filter((item) => item.id !== ann.id));
       notify('Announcement deleted.');
     }
   };
 
-  // --- EVENT CRUD ---
+  // --- EVENT CRUD + PHOTO ---
+  const handleSelectEvtPhoto = (file: File | null) => {
+    if (evtPhotoPreview) URL.revokeObjectURL(evtPhotoPreview);
+    setEvtPhotoFile(file);
+    setEvtPhotoPreview(file ? URL.createObjectURL(file) : '');
+    if (file) setRemoveExistingEvtPhoto(false);
+  };
+
   const resetEvtForm = () => {
+    if (evtPhotoPreview) URL.revokeObjectURL(evtPhotoPreview);
     setEditingEvtId(null);
+    setEditingEvtImageUrl(undefined);
+    setRemoveExistingEvtPhoto(false);
+    setEvtPhotoFile(null);
+    setEvtPhotoPreview('');
     setEvtTitle('');
     setEvtDate('');
     setEvtTime('09:00 AM');
@@ -435,7 +516,12 @@ export function App() {
   };
 
   const startEditEvent = (evt: ChurchEvent) => {
+    if (evtPhotoPreview) URL.revokeObjectURL(evtPhotoPreview);
     setEditingEvtId(evt.id);
+    setEditingEvtImageUrl(evt.imageUrl);
+    setRemoveExistingEvtPhoto(false);
+    setEvtPhotoFile(null);
+    setEvtPhotoPreview('');
     setEvtTitle(evt.title);
     setEvtDate(evt.date);
     setEvtTime(evt.time);
@@ -451,33 +537,52 @@ export function App() {
     if (!evtTitle.trim() || !evtDate.trim()) return;
     setSubmitting(true);
 
-    const payload = {
-      title: evtTitle.trim(),
-      event_date: evtDate,
-      event_time: evtTime.trim() || '09:00 AM',
-      location: evtLocation.trim() || 'Main Sanctuary, Ndola Central',
-      category: evtCategory,
-      description: evtDescription.trim(),
-    };
+    try {
+      let finalImageUrl: string | null = editingEvtImageUrl || null;
 
-    if (editingEvtId && UUID_REGEX.test(editingEvtId)) {
-      const { error } = await supabase.from('events').update(payload).eq('id', editingEvtId);
-      if (error) {
-        alert(`Error updating event: ${error.message}`);
-      } else {
-        resetEvtForm();
-        await fetchChurchData();
-        notify('Church event updated.');
+      if (evtPhotoFile) {
+        finalImageUrl = await uploadMediaPhoto('events', evtPhotoFile);
+        if (editingEvtImageUrl) {
+          await deleteMediaPhotoByUrl(editingEvtImageUrl);
+        }
+      } else if (removeExistingEvtPhoto) {
+        if (editingEvtImageUrl) {
+          await deleteMediaPhotoByUrl(editingEvtImageUrl);
+        }
+        finalImageUrl = null;
       }
-    } else {
-      const { error } = await supabase.from('events').insert(payload);
-      if (error) {
-        alert(`Error saving event: ${error.message}`);
+
+      const payload = {
+        title: evtTitle.trim(),
+        event_date: evtDate,
+        event_time: evtTime.trim() || '09:00 AM',
+        location: evtLocation.trim() || 'Main Sanctuary, Ndola Central',
+        category: evtCategory,
+        description: evtDescription.trim(),
+        image_url: finalImageUrl,
+      };
+
+      if (editingEvtId && UUID_REGEX.test(editingEvtId)) {
+        const { error } = await supabase.from('events').update(payload).eq('id', editingEvtId);
+        if (error) {
+          alert(`Error updating event: ${error.message}`);
+        } else {
+          resetEvtForm();
+          await fetchChurchData();
+          notify('Church event updated.');
+        }
       } else {
-        resetEvtForm();
-        await fetchChurchData();
-        notify('New event added to church calendar.');
+        const { error } = await supabase.from('events').insert(payload);
+        if (error) {
+          alert(`Error saving event: ${error.message}`);
+        } else {
+          resetEvtForm();
+          await fetchChurchData();
+          notify('New event added to church calendar.');
+        }
       }
+    } catch (err) {
+      alert(`Photo upload error: ${err instanceof Error ? err.message : 'Unknown error'}`);
     }
     setSubmitting(false);
   };
@@ -495,6 +600,7 @@ export function App() {
     if (error) {
       alert(`Error deleting event: ${error.message}`);
     } else {
+      await deleteMediaPhotoByUrl(evt.imageUrl);
       setEvents((prev) => prev.filter((item) => item.id !== evt.id));
       notify('Event deleted.');
     }
@@ -674,6 +780,24 @@ export function App() {
       s.scripture.toLowerCase().includes(sermonQuery.toLowerCase())
   );
 
+  const renderBrandLogo = () => {
+    if (!logoError) {
+      return (
+        <img
+       src="/logo.jpg"
+          alt="Ndola Central SDA Church Logo"
+          onError={() => setLogoError(true)}
+          className="w-12 h-12 rounded-full object-contain bg-white border-2 border-sda-gold p-0.5 shrink-0"
+        />
+      );
+    }
+    return (
+      <div className="w-11 h-11 rounded-full bg-sda-green-dark border-2 border-sda-gold flex items-center justify-center text-sda-gold-light font-serif font-bold text-lg shrink-0">
+        SDA
+      </div>
+    );
+  };
+
   return (
     <div className="min-h-screen flex flex-col bg-white text-slate-800">
       {/* Top Access & District Bar */}
@@ -728,9 +852,7 @@ export function App() {
             onClick={() => navigateTo('home')}
             className="flex items-center gap-3 text-left cursor-pointer"
           >
-            <div className="w-11 h-11 rounded-full bg-sda-green-dark border-2 border-sda-gold flex items-center justify-center text-sda-gold-light font-serif font-bold text-lg shrink-0">
-              SDA
-            </div>
+            {renderBrandLogo()}
             <div>
               <p className="font-serif font-bold text-sda-green-dark text-base sm:text-lg leading-tight">
                 Ndola Central
@@ -955,13 +1077,25 @@ export function App() {
                   </div>
                   <div className="space-y-3">
                     {announcements.slice(0, 2).map((ann) => (
-                      <div key={ann.id} className="p-4 rounded-xl bg-sda-mint/50 border border-emerald-100">
-                        <div className="flex items-center justify-between text-xs mb-1">
-                          <span className="font-bold text-sda-gold">{ann.category}</span>
-                          <span className="text-slate-500">{ann.date}</span>
+                      <div
+                        key={ann.id}
+                        className="p-4 rounded-xl bg-sda-mint/50 border border-emerald-100 flex items-start gap-3"
+                      >
+                        {ann.imageUrl && (
+                          <img
+                            src={ann.imageUrl}
+                            alt={ann.title}
+                            className="w-16 h-16 rounded-lg object-cover shrink-0 border border-emerald-200"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between text-xs mb-1">
+                            <span className="font-bold text-sda-gold">{ann.category}</span>
+                            <span className="text-slate-500">{ann.date}</span>
+                          </div>
+                          <p className="font-bold text-sda-green-dark text-sm">{ann.title}</p>
+                          <p className="text-xs text-slate-600 mt-1 line-clamp-2">{ann.body}</p>
                         </div>
-                        <p className="font-bold text-sda-green-dark text-sm">{ann.title}</p>
-                        <p className="text-xs text-slate-600 mt-1 line-clamp-2">{ann.body}</p>
                       </div>
                     ))}
                   </div>
@@ -982,13 +1116,25 @@ export function App() {
                   </div>
                   <div className="space-y-3">
                     {events.slice(0, 2).map((evt) => (
-                      <div key={evt.id} className="p-4 rounded-xl bg-sda-gold-pale/40 border border-sda-gold/30">
-                        <div className="flex items-center justify-between text-xs mb-1">
-                          <span className="font-bold text-sda-green-dark">{evt.date}</span>
-                          <span className="text-sda-gold font-semibold">{evt.time}</span>
+                      <div
+                        key={evt.id}
+                        className="p-4 rounded-xl bg-sda-gold-pale/40 border border-sda-gold/30 flex items-start gap-3"
+                      >
+                        {evt.imageUrl && (
+                          <img
+                            src={evt.imageUrl}
+                            alt={evt.title}
+                            className="w-16 h-16 rounded-lg object-cover shrink-0 border border-sda-gold/40"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between text-xs mb-1">
+                            <span className="font-bold text-sda-green-dark">{evt.date}</span>
+                            <span className="text-sda-gold font-semibold">{evt.time}</span>
+                          </div>
+                          <p className="font-bold text-sda-green-dark text-sm">{evt.title}</p>
+                          <p className="text-xs text-slate-600 mt-1">{evt.location}</p>
                         </div>
-                        <p className="font-bold text-sda-green-dark text-sm">{evt.title}</p>
-                        <p className="text-xs text-slate-600 mt-1">{evt.location}</p>
                       </div>
                     ))}
                   </div>
@@ -1137,6 +1283,47 @@ export function App() {
                   className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
                   required
                 />
+
+                {/* Optional Announcement Photo Upload */}
+                <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-sda-mint hover:bg-emerald-100 text-sda-green-dark font-semibold text-xs cursor-pointer">
+                      <ImagePlus className="w-4 h-4 text-sda-green" />
+                      <span>
+                        {annPhotoFile || (editingAnnImageUrl && !removeExistingAnnPhoto)
+                          ? 'Change Photo'
+                          : 'Attach Photo / Flyer (Optional)'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => handleSelectAnnPhoto(e.target.files?.[0] || null)}
+                        className="hidden"
+                      />
+                    </label>
+                    {(annPhotoPreview || (editingAnnImageUrl && !removeExistingAnnPhoto)) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleSelectAnnPhoto(null);
+                          setRemoveExistingAnnPhoto(true);
+                        }}
+                        className="text-xs text-red-600 hover:underline font-semibold cursor-pointer"
+                      >
+                        Remove Photo
+                      </button>
+                    )}
+                  </div>
+
+                  {(annPhotoPreview || (editingAnnImageUrl && !removeExistingAnnPhoto)) && (
+                    <img
+                      src={annPhotoPreview || editingAnnImageUrl}
+                      alt="Announcement preview"
+                      className="max-h-48 rounded-lg object-cover border border-slate-200"
+                    />
+                  )}
+                </div>
+
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <label className="flex items-center gap-2 text-xs font-semibold text-sda-green-dark cursor-pointer">
                     <input
@@ -1210,6 +1397,15 @@ export function App() {
                   <h2 className="font-serif text-xl font-bold text-sda-green-dark mb-2">
                     {ann.title}
                   </h2>
+                  {ann.imageUrl && (
+                    <img
+                      src={ann.imageUrl}
+                      alt={ann.title}
+                      onClick={() => setLightboxImage({ url: ann.imageUrl!, title: ann.title })}
+                      className="w-full max-h-80 object-cover rounded-xl mb-4 border border-slate-100 cursor-zoom-in"
+                      loading="lazy"
+                    />
+                  )}
                   <p className="text-slate-600 text-sm leading-relaxed mb-4">{ann.body}</p>
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 text-xs">
                     <span className="text-slate-500 font-medium">
@@ -1568,6 +1764,47 @@ export function App() {
                   className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
                   required
                 />
+
+                {/* Optional Event Photo / Poster Upload */}
+                <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-sda-mint hover:bg-emerald-100 text-sda-green-dark font-semibold text-xs cursor-pointer">
+                      <ImagePlus className="w-4 h-4 text-sda-green" />
+                      <span>
+                        {evtPhotoFile || (editingEvtImageUrl && !removeExistingEvtPhoto)
+                          ? 'Change Event Photo'
+                          : 'Attach Event Photo / Poster (Optional)'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => handleSelectEvtPhoto(e.target.files?.[0] || null)}
+                        className="hidden"
+                      />
+                    </label>
+                    {(evtPhotoPreview || (editingEvtImageUrl && !removeExistingEvtPhoto)) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleSelectEvtPhoto(null);
+                          setRemoveExistingEvtPhoto(true);
+                        }}
+                        className="text-xs text-red-600 hover:underline font-semibold cursor-pointer"
+                      >
+                        Remove Photo
+                      </button>
+                    )}
+                  </div>
+
+                  {(evtPhotoPreview || (editingEvtImageUrl && !removeExistingEvtPhoto)) && (
+                    <img
+                      src={evtPhotoPreview || editingEvtImageUrl}
+                      alt="Event preview"
+                      className="max-h-48 rounded-lg object-cover border border-slate-200"
+                    />
+                  )}
+                </div>
+
                 <button
                   type="submit"
                   disabled={submitting}
@@ -1596,21 +1833,32 @@ export function App() {
                   key={evt.id}
                   className="p-6 rounded-2xl border border-slate-200 bg-white flex flex-col md:flex-row md:items-center justify-between gap-4"
                 >
-                  <div className="space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-                      <span className="px-2.5 py-1 rounded bg-sda-green-dark text-white">
-                        {evt.date}
-                      </span>
-                      <span className="px-2.5 py-1 rounded bg-sda-gold-pale text-sda-gold">
-                        {evt.category}
-                      </span>
-                      <span className="text-slate-500">{evt.time}</span>
+                  <div className="flex flex-col sm:flex-row items-start gap-4 flex-1">
+                    {evt.imageUrl && (
+                      <img
+                        src={evt.imageUrl}
+                        alt={evt.title}
+                        onClick={() => setLightboxImage({ url: evt.imageUrl!, title: evt.title })}
+                        className="w-full sm:w-44 h-36 object-cover rounded-xl border border-slate-100 shrink-0 cursor-zoom-in"
+                        loading="lazy"
+                      />
+                    )}
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                        <span className="px-2.5 py-1 rounded bg-sda-green-dark text-white">
+                          {evt.date}
+                        </span>
+                        <span className="px-2.5 py-1 rounded bg-sda-gold-pale text-sda-gold">
+                          {evt.category}
+                        </span>
+                        <span className="text-slate-500">{evt.time}</span>
+                      </div>
+                      <h2 className="font-serif text-xl font-bold text-sda-green-dark">{evt.title}</h2>
+                      <p className="text-sm text-slate-600">{evt.description}</p>
+                      <p className="text-xs text-slate-500 flex items-center gap-1">
+                        <MapPin className="w-3.5 h-3.5 text-sda-gold" /> {evt.location}
+                      </p>
                     </div>
-                    <h2 className="font-serif text-xl font-bold text-sda-green-dark">{evt.title}</h2>
-                    <p className="text-sm text-slate-600">{evt.description}</p>
-                    <p className="text-xs text-slate-500 flex items-center gap-1">
-                      <MapPin className="w-3.5 h-3.5 text-sda-gold" /> {evt.location}
-                    </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     {isOfficer && (
@@ -2022,6 +2270,34 @@ export function App() {
         )}
       </main>
 
+      {/* Full-Size Photo Viewer Modal */}
+      {lightboxImage && (
+        <div
+          onClick={() => setLightboxImage(null)}
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-3xl w-full overflow-hidden shadow-2xl"
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200">
+              <p className="font-bold text-sm text-sda-green-dark">{lightboxImage.title}</p>
+              <button
+                onClick={() => setLightboxImage(null)}
+                className="p-1 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <img
+              src={lightboxImage.url}
+              alt={lightboxImage.title}
+              className="w-full max-h-[80vh] object-contain bg-slate-950"
+            />
+          </div>
+        </div>
+      )}
+
       {/* Live Supabase Authentication Modal */}
       {showAuthModal && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
@@ -2128,10 +2404,15 @@ export function App() {
       <footer className="bg-sda-green-dark text-emerald-100 py-10 px-4 border-t-4 border-sda-gold mt-12">
         <div className="max-w-7xl mx-auto grid md:grid-cols-3 gap-8 text-sm">
           <div>
-            <p className="font-serif font-bold text-white text-lg">{CHURCH_PROFILE.name}</p>
-            <p className="text-sda-gold-light text-xs font-semibold mt-1">
-              “{CHURCH_PROFILE.slogan2026}” ({CHURCH_PROFILE.sloganScripture})
-            </p>
+            <div className="flex items-center gap-3">
+              {renderBrandLogo()}
+              <div>
+                <p className="font-serif font-bold text-white text-lg">{CHURCH_PROFILE.name}</p>
+                <p className="text-sda-gold-light text-xs font-semibold">
+                  “{CHURCH_PROFILE.slogan2026}” ({CHURCH_PROFILE.sloganScripture})
+                </p>
+              </div>
+            </div>
             <p className="mt-3 text-xs leading-relaxed">{CHURCH_PROFILE.address}</p>
           </div>
           <div>

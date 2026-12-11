@@ -24,6 +24,7 @@ export interface Announcement {
   pinned?: boolean;
   body: string;
   contact?: string;
+  imageUrl?: string;
 }
 
 export interface Department {
@@ -54,6 +55,7 @@ export interface ChurchEvent {
   location: string;
   category: 'Worship & Ordinance' | 'Prayer & Revival' | 'Community Outreach' | 'Youth & AYM' | 'Business';
   description: string;
+  imageUrl?: string;
 }
 
 export interface Publication {
