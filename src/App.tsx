@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
+  ArrowRight,
+  Bell,
   BookOpen,
   Calendar,
   CheckCircle2,
   Clock,
   Download,
+  Edit3,
   ExternalLink,
   FileText,
   Headphones,
@@ -15,11 +18,13 @@ import {
   Menu,
   Phone,
   Pin,
+  PinOff,
   Play,
   Plus,
   Search,
   Share2,
   ShieldCheck,
+  Trash2,
   Unlock,
   Upload,
   UserCheck,
@@ -42,6 +47,8 @@ import {
 } from './data/ndolaCentralData';
 import { supabase } from './lib/supabase';
 
+type ReportWithUrl = ChurchReport & { fileUrl?: string };
+
 const NAV_ITEMS: { id: PageRoute; label: string }[] = [
   { id: 'home', label: 'Home' },
   { id: 'announcements', label: 'Announcements' },
@@ -53,13 +60,25 @@ const NAV_ITEMS: { id: PageRoute; label: string }[] = [
   { id: 'sermons', label: 'Sermons' },
 ];
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function extractYouTubeId(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) return '';
+  const match = trimmed.match(
+    /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/
+  );
+  return match ? match[1] : trimmed;
+}
+
 export function App() {
   const [activePage, setActivePage] = useState<PageRoute>('home');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [statusBanner, setStatusBanner] = useState<string>('');
 
   // Live Supabase Auth & Role State
   const [session, setSession] = useState<Session | null>(null);
-  const [userRole, setUserRole] = useState<'guest' | 'member' | 'clerk' | 'admin'>('guest');
+  const [userRole, setUserRole] = useState<'guest' | 'member' | 'clerk' | 'elder' | 'admin'>('guest');
   const [userName, setUserName] = useState<string>('');
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
@@ -69,23 +88,37 @@ export function App() {
   const [authLoading, setAuthLoading] = useState(false);
   const [authMessage, setAuthMessage] = useState('');
 
-  // Live Database State (seeded with local fallback for instant first paint)
+  // Live Database State
   const [announcements, setAnnouncements] = useState<Announcement[]>(INITIAL_ANNOUNCEMENTS);
   const [events, setEvents] = useState<ChurchEvent[]>(UPCOMING_EVENTS);
-  const [reports, setReports] = useState<ChurchReport[]>(REPORTS);
+  const [reports, setReports] = useState<ReportWithUrl[]>(REPORTS);
   const [sermons, setSermons] = useState<Sermon[]>(SERMONS_ARCHIVE);
   const [dbConnected, setDbConnected] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
-  // Announcement Admin Form State
+  // Announcement Form & Filter State
   const [annFilter, setAnnFilter] = useState<string>('All');
-  const [showNewAnnForm, setShowNewAnnForm] = useState(false);
+  const [annQuery, setAnnQuery] = useState('');
+  const [showAnnForm, setShowAnnForm] = useState(false);
+  const [editingAnnId, setEditingAnnId] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState('');
   const [newCategory, setNewCategory] = useState<Announcement['category']>('General');
   const [newBody, setNewBody] = useState('');
   const [newContact, setNewContact] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  const [newPinned, setNewPinned] = useState(true);
 
-  // Report PDF Upload Form State (Clerk/Admin)
+  // Event Form & Filter State
+  const [evtQuery, setEvtQuery] = useState('');
+  const [showEvtForm, setShowEvtForm] = useState(false);
+  const [editingEvtId, setEditingEvtId] = useState<string | null>(null);
+  const [evtTitle, setEvtTitle] = useState('');
+  const [evtDate, setEvtDate] = useState('');
+  const [evtTime, setEvtTime] = useState('09:00 AM');
+  const [evtLocation, setEvtLocation] = useState('Main Sanctuary, Ndola Central');
+  const [evtCategory, setEvtCategory] = useState<ChurchEvent['category']>('Worship & Ordinance');
+  const [evtDescription, setEvtDescription] = useState('');
+
+  // Report PDF Upload Form State
   const [showUploadReport, setShowUploadReport] = useState(false);
   const [repTitle, setRepTitle] = useState('');
   const [repQuarter, setRepQuarter] = useState('Q4 2026');
@@ -94,14 +127,32 @@ export function App() {
   const [repSummary, setRepSummary] = useState('');
   const [repFile, setRepFile] = useState<File | null>(null);
 
+  // Sermon Form & Player State
+  const [showSermonForm, setShowSermonForm] = useState(false);
+  const [serTitle, setSerTitle] = useState('');
+  const [serSpeaker, setSerSpeaker] = useState('Pastor Dr. Chibwabwa');
+  const [serSeries, setSerSeries] = useState('Anchored in Unity (2026)');
+  const [serScripture, setSerScripture] = useState('');
+  const [serDate, setSerDate] = useState(new Date().toISOString().split('T')[0]);
+  const [serDuration, setSerDuration] = useState('45 mins');
+  const [serYoutube, setSerYoutube] = useState('');
+  const [serSummary, setSerSummary] = useState('');
+  const [activeSermon, setActiveSermon] = useState<Sermon | null>(null);
+
   const [sermonQuery, setSermonQuery] = useState('');
   const [audioOnlyMode, setAudioOnlyMode] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
 
   const isMemberLoggedIn = Boolean(session);
-  const isClerkAdmin = userRole === 'clerk' || userRole === 'admin';
+  const isOfficer = userRole === 'clerk' || userRole === 'elder' || userRole === 'admin';
 
-  // Fetch user profile & role from public.profiles
+  const notify = (message: string) => {
+    setStatusBanner(message);
+    window.setTimeout(() => {
+      setStatusBanner((prev) => (prev === message ? '' : prev));
+    }, 4500);
+  };
+
   const loadUserProfile = async (currentSession: Session | null) => {
     if (!currentSession?.user) {
       setUserRole('guest');
@@ -115,7 +166,7 @@ export function App() {
       .single();
 
     if (data) {
-      setUserRole((data.role as 'member' | 'clerk' | 'admin') || 'member');
+      setUserRole((data.role as 'member' | 'clerk' | 'elder' | 'admin') || 'member');
       setUserName(data.full_name || currentSession.user.email || 'Member');
     } else {
       setUserRole('member');
@@ -123,28 +174,34 @@ export function App() {
     }
   };
 
-  // Load live data from Supabase tables
   const fetchChurchData = async () => {
     try {
       const [annRes, evtRes, repRes, serRes] = await Promise.all([
-        supabase.from('announcements').select('*').order('pinned', { ascending: false }).order('created_at', { ascending: false }),
+        supabase
+          .from('announcements')
+          .select('*')
+          .order('pinned', { ascending: false })
+          .order('created_at', { ascending: false }),
         supabase.from('events').select('*').order('event_date', { ascending: true }),
         supabase.from('reports').select('*').order('created_at', { ascending: false }),
         supabase.from('sermons').select('*').order('sermon_date', { ascending: false }),
       ]);
 
-      if (!annRes.error && annRes.data && annRes.data.length > 0) {
-        setAnnouncements(
-          annRes.data.map((row) => ({
-            id: row.id,
-            title: row.title,
-            category: row.category,
-            date: row.created_at?.split('T')[0] || '',
-            pinned: row.pinned,
-            body: row.body,
-            contact: row.contact || undefined,
-          }))
-        );
+      if (!annRes.error && annRes.data) {
+        if (annRes.data.length > 0) {
+          setAnnouncements(
+            annRes.data.map((row) => ({
+              id: row.id,
+              title: row.title,
+              category: row.category,
+              date: row.created_at?.split('T')[0] || '',
+              pinned: row.pinned,
+              body: row.body,
+              contact: row.contact || undefined,
+            }))
+          );
+        }
+        setDbConnected(true);
       }
 
       if (!evtRes.error && evtRes.data && evtRes.data.length > 0) {
@@ -190,10 +247,6 @@ export function App() {
             summary: row.summary,
           }))
         );
-      }
-
-      if (!annRes.error) {
-        setDbConnected(true);
       }
     } catch {
       setDbConnected(false);
@@ -255,6 +308,7 @@ export function App() {
         setShowAuthModal(false);
         setAuthEmail('');
         setAuthPassword('');
+        notify('Signed in successfully.');
       }
     }
     setAuthLoading(false);
@@ -264,33 +318,189 @@ export function App() {
     await supabase.auth.signOut();
     setUserRole('guest');
     setUserName('');
+    notify('Signed out.');
   };
 
-  const handleAddAnnouncement = async (e: React.FormEvent) => {
+  // --- ANNOUNCEMENT CRUD ---
+  const resetAnnForm = () => {
+    setEditingAnnId(null);
+    setNewTitle('');
+    setNewCategory('General');
+    setNewBody('');
+    setNewContact('');
+    setNewPinned(true);
+    setShowAnnForm(false);
+  };
+
+  const startEditAnnouncement = (ann: Announcement) => {
+    setEditingAnnId(ann.id);
+    setNewTitle(ann.title);
+    setNewCategory(ann.category);
+    setNewBody(ann.body);
+    setNewContact(ann.contact || '');
+    setNewPinned(Boolean(ann.pinned));
+    setShowAnnForm(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSaveAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim() || !newBody.trim()) return;
     setSubmitting(true);
 
-    const { error } = await supabase.from('announcements').insert({
+    const payload = {
       title: newTitle.trim(),
       category: newCategory,
       body: newBody.trim(),
       contact: newContact.trim() || 'Church Clerk Office',
-      pinned: true,
-    });
+      pinned: newPinned,
+    };
 
-    if (error) {
-      alert(`Error saving announcement: ${error.message}`);
+    if (editingAnnId && UUID_REGEX.test(editingAnnId)) {
+      const { error } = await supabase
+        .from('announcements')
+        .update(payload)
+        .eq('id', editingAnnId);
+
+      if (error) {
+        alert(`Error updating announcement: ${error.message}`);
+      } else {
+        resetAnnForm();
+        await fetchChurchData();
+        notify('Announcement updated.');
+      }
     } else {
-      setNewTitle('');
-      setNewBody('');
-      setNewContact('');
-      setShowNewAnnForm(false);
-      await fetchChurchData();
+      const { error } = await supabase.from('announcements').insert(payload);
+
+      if (error) {
+        alert(`Error saving announcement: ${error.message}`);
+      } else {
+        resetAnnForm();
+        await fetchChurchData();
+        notify('Announcement published to the live website.');
+      }
     }
     setSubmitting(false);
   };
 
+  const handleTogglePinAnnouncement = async (ann: Announcement) => {
+    if (!UUID_REGEX.test(ann.id)) {
+      setAnnouncements((prev) =>
+        prev.map((item) => (item.id === ann.id ? { ...item, pinned: !item.pinned } : item))
+      );
+      return;
+    }
+
+    const { error } = await supabase
+      .from('announcements')
+      .update({ pinned: !ann.pinned })
+      .eq('id', ann.id);
+
+    if (error) {
+      alert(`Could not update pin status: ${error.message}`);
+    } else {
+      await fetchChurchData();
+      notify(ann.pinned ? 'Announcement unpinned.' : 'Announcement pinned to top.');
+    }
+  };
+
+  const handleDeleteAnnouncement = async (ann: Announcement) => {
+    if (!window.confirm(`Delete announcement "${ann.title}"? This cannot be undone.`)) return;
+
+    if (!UUID_REGEX.test(ann.id)) {
+      setAnnouncements((prev) => prev.filter((item) => item.id !== ann.id));
+      notify('Sample announcement removed.');
+      return;
+    }
+
+    const { error } = await supabase.from('announcements').delete().eq('id', ann.id);
+    if (error) {
+      alert(`Error deleting announcement: ${error.message}`);
+    } else {
+      setAnnouncements((prev) => prev.filter((item) => item.id !== ann.id));
+      notify('Announcement deleted.');
+    }
+  };
+
+  // --- EVENT CRUD ---
+  const resetEvtForm = () => {
+    setEditingEvtId(null);
+    setEvtTitle('');
+    setEvtDate('');
+    setEvtTime('09:00 AM');
+    setEvtLocation('Main Sanctuary, Ndola Central');
+    setEvtCategory('Worship & Ordinance');
+    setEvtDescription('');
+    setShowEvtForm(false);
+  };
+
+  const startEditEvent = (evt: ChurchEvent) => {
+    setEditingEvtId(evt.id);
+    setEvtTitle(evt.title);
+    setEvtDate(evt.date);
+    setEvtTime(evt.time);
+    setEvtLocation(evt.location);
+    setEvtCategory(evt.category);
+    setEvtDescription(evt.description);
+    setShowEvtForm(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSaveEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!evtTitle.trim() || !evtDate.trim()) return;
+    setSubmitting(true);
+
+    const payload = {
+      title: evtTitle.trim(),
+      event_date: evtDate,
+      event_time: evtTime.trim() || '09:00 AM',
+      location: evtLocation.trim() || 'Main Sanctuary, Ndola Central',
+      category: evtCategory,
+      description: evtDescription.trim(),
+    };
+
+    if (editingEvtId && UUID_REGEX.test(editingEvtId)) {
+      const { error } = await supabase.from('events').update(payload).eq('id', editingEvtId);
+      if (error) {
+        alert(`Error updating event: ${error.message}`);
+      } else {
+        resetEvtForm();
+        await fetchChurchData();
+        notify('Church event updated.');
+      }
+    } else {
+      const { error } = await supabase.from('events').insert(payload);
+      if (error) {
+        alert(`Error saving event: ${error.message}`);
+      } else {
+        resetEvtForm();
+        await fetchChurchData();
+        notify('New event added to church calendar.');
+      }
+    }
+    setSubmitting(false);
+  };
+
+  const handleDeleteEvent = async (evt: ChurchEvent) => {
+    if (!window.confirm(`Delete event "${evt.title}"? This cannot be undone.`)) return;
+
+    if (!UUID_REGEX.test(evt.id)) {
+      setEvents((prev) => prev.filter((item) => item.id !== evt.id));
+      notify('Sample event removed.');
+      return;
+    }
+
+    const { error } = await supabase.from('events').delete().eq('id', evt.id);
+    if (error) {
+      alert(`Error deleting event: ${error.message}`);
+    } else {
+      setEvents((prev) => prev.filter((item) => item.id !== evt.id));
+      notify('Event deleted.');
+    }
+  };
+
+  // --- REPORT UPLOAD & DELETE ---
   const handleUploadReport = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!repTitle.trim() || !repFile) return;
@@ -328,12 +538,91 @@ export function App() {
       setRepFile(null);
       setShowUploadReport(false);
       await fetchChurchData();
+      notify('Official PDF report uploaded and published.');
     }
     setSubmitting(false);
   };
 
-  const shareOnWhatsApp = (ann: Announcement) => {
-    const text = `*${CHURCH_PROFILE.shortName} Notice*\n*${ann.title}*\n${ann.body}`;
+  const handleDeleteReport = async (rep: ReportWithUrl) => {
+    if (!window.confirm(`Delete report "${rep.title}"? This cannot be undone.`)) return;
+
+    if (!UUID_REGEX.test(rep.id)) {
+      setReports((prev) => prev.filter((item) => item.id !== rep.id));
+      notify('Sample report removed.');
+      return;
+    }
+
+    const { error } = await supabase.from('reports').delete().eq('id', rep.id);
+    if (error) {
+      alert(`Error deleting report: ${error.message}`);
+      return;
+    }
+
+    if (rep.fileUrl && rep.fileUrl.includes('/church-docs/')) {
+      const storagePath = rep.fileUrl.split('/church-docs/')[1];
+      if (storagePath) {
+        await supabase.storage.from('church-docs').remove([decodeURIComponent(storagePath)]);
+      }
+    }
+
+    setReports((prev) => prev.filter((item) => item.id !== rep.id));
+    notify('Report and PDF file deleted.');
+  };
+
+  // --- SERMON ADD & DELETE ---
+  const handleAddSermon = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!serTitle.trim() || !serSpeaker.trim()) return;
+    setSubmitting(true);
+
+    const cleanYoutubeId = extractYouTubeId(serYoutube);
+
+    const { error } = await supabase.from('sermons').insert({
+      title: serTitle.trim(),
+      speaker: serSpeaker.trim(),
+      series: serSeries.trim() || 'Sabbath Divine Service',
+      scripture: serScripture.trim() || 'Acts 2:42',
+      sermon_date: serDate,
+      duration: serDuration.trim() || '45 mins',
+      youtube_id: cleanYoutubeId || null,
+      summary: serSummary.trim(),
+    });
+
+    if (error) {
+      alert(`Error saving sermon: ${error.message}`);
+    } else {
+      setSerTitle('');
+      setSerScripture('');
+      setSerYoutube('');
+      setSerSummary('');
+      setShowSermonForm(false);
+      await fetchChurchData();
+      notify('Sermon added to the archive.');
+    }
+    setSubmitting(false);
+  };
+
+  const handleDeleteSermon = async (sermon: Sermon) => {
+    if (!window.confirm(`Delete sermon "${sermon.title}"? This cannot be undone.`)) return;
+
+    if (!UUID_REGEX.test(sermon.id)) {
+      setSermons((prev) => prev.filter((item) => item.id !== sermon.id));
+      notify('Sample sermon removed.');
+      return;
+    }
+
+    const { error } = await supabase.from('sermons').delete().eq('id', sermon.id);
+    if (error) {
+      alert(`Error deleting sermon: ${error.message}`);
+    } else {
+      setSermons((prev) => prev.filter((item) => item.id !== sermon.id));
+      if (activeSermon?.id === sermon.id) setActiveSermon(null);
+      notify('Sermon deleted.');
+    }
+  };
+
+  const shareTextOnWhatsApp = (title: string, details: string) => {
+    const text = `*${CHURCH_PROFILE.shortName}*\n*${title}*\n${details}\n\n${window.location.origin}`;
     window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
   };
 
@@ -361,8 +650,22 @@ export function App() {
     URL.revokeObjectURL(url);
   };
 
-  const filteredAnnouncements =
-    annFilter === 'All' ? announcements : announcements.filter((a) => a.category === annFilter);
+  const filteredAnnouncements = announcements.filter((a) => {
+    const matchesCat = annFilter === 'All' || a.category === annFilter;
+    const matchesSearch =
+      !annQuery.trim() ||
+      a.title.toLowerCase().includes(annQuery.toLowerCase()) ||
+      a.body.toLowerCase().includes(annQuery.toLowerCase());
+    return matchesCat && matchesSearch;
+  });
+
+  const filteredEvents = events.filter(
+    (evt) =>
+      !evtQuery.trim() ||
+      evt.title.toLowerCase().includes(evtQuery.toLowerCase()) ||
+      evt.description.toLowerCase().includes(evtQuery.toLowerCase()) ||
+      evt.location.toLowerCase().includes(evtQuery.toLowerCase())
+  );
 
   const filteredSermons = sermons.filter(
     (s) =>
@@ -377,7 +680,9 @@ export function App() {
       <div className="bg-sda-green-dark text-white text-xs py-2 px-4 border-b border-sda-gold/40">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-3">
-            <span className="font-medium text-sda-gold-light">{CHURCH_PROFILE.district} • Est. 1970</span>
+            <span className="font-medium text-sda-gold-light">
+              {CHURCH_PROFILE.district} • Est. 1970
+            </span>
             <span className="hidden md:inline text-emerald-100">
               Plot 9433 Independence Way, Ndola
             </span>
@@ -456,7 +761,7 @@ export function App() {
           {/* Mobile Hamburger */}
           <button
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            className="lg:hidden p-2 rounded-lg text-sda-green-dark hover:bg-sda-mint"
+            className="lg:hidden p-2 rounded-lg text-sda-green-dark hover:bg-sda-mint cursor-pointer"
             aria-label="Toggle Menu"
           >
             {mobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
@@ -470,7 +775,7 @@ export function App() {
               <button
                 key={item.id}
                 onClick={() => navigateTo(item.id)}
-                className={`px-3 py-2.5 rounded-lg text-sm font-semibold text-left ${
+                className={`px-3 py-2.5 rounded-lg text-sm font-semibold text-left cursor-pointer ${
                   activePage === item.id
                     ? 'bg-sda-green-dark text-white'
                     : 'bg-sda-mint/60 text-sda-green-dark'
@@ -482,6 +787,76 @@ export function App() {
           </div>
         )}
       </header>
+
+      {/* Appointed Church Officer Quick-Actions Bar */}
+      {isOfficer && (
+        <div className="bg-sda-gold-pale border-b border-sda-gold/50 px-4 py-2.5">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-sda-green-dark">
+              <ShieldCheck className="w-4 h-4 text-sda-gold shrink-0" />
+              <span>Church Admin Controls:</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => {
+                  resetAnnForm();
+                  setShowAnnForm(true);
+                  navigateTo('announcements');
+                }}
+                className="px-3 py-1.5 rounded-lg bg-sda-green-dark hover:bg-sda-green text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Post Announcement
+              </button>
+              <button
+                onClick={() => {
+                  resetEvtForm();
+                  setShowEvtForm(true);
+                  navigateTo('events');
+                }}
+                className="px-3 py-1.5 rounded-lg bg-sda-green-dark hover:bg-sda-green text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Event
+              </button>
+              <button
+                onClick={() => {
+                  setShowUploadReport(true);
+                  navigateTo('reports');
+                }}
+                className="px-3 py-1.5 rounded-lg bg-sda-gold hover:bg-sda-gold-light text-sda-green-dark text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" /> Upload PDF Report
+              </button>
+              <button
+                onClick={() => {
+                  setShowSermonForm(true);
+                  navigateTo('sermons');
+                }}
+                className="px-3 py-1.5 rounded-lg bg-white border border-sda-green-dark text-sda-green-dark hover:bg-sda-mint text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Sermon
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Action Confirmation Toast Banner */}
+      {statusBanner && (
+        <div className="bg-emerald-900 text-white px-4 py-2.5 text-xs font-semibold">
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+              {statusBanner}
+            </span>
+            <button
+              onClick={() => setStatusBanner('')}
+              className="p-1 hover:bg-white/10 rounded cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Content Router */}
       <main className="flex-1">
@@ -506,6 +881,12 @@ export function App() {
                       className="px-5 py-3 rounded-xl bg-sda-gold hover:bg-sda-gold-light text-sda-green-dark font-bold text-sm transition cursor-pointer"
                     >
                       Sabbath Announcements
+                    </button>
+                    <button
+                      onClick={() => navigateTo('events')}
+                      className="px-5 py-3 rounded-xl bg-white/10 hover:bg-white/20 border border-white/30 text-white font-semibold text-sm transition cursor-pointer"
+                    >
+                      Upcoming Events
                     </button>
                     <button
                       onClick={() => navigateTo('sermons')}
@@ -551,6 +932,65 @@ export function App() {
                   <div className="mt-4 pt-3 border-t border-slate-100 text-xs text-slate-500 flex items-center gap-1.5">
                     <MapPin className="w-4 h-4 text-sda-gold shrink-0" />
                     <span>{CHURCH_PROFILE.address}</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Live Sabbath Highlights (Latest Notices & Next Events) */}
+            <section className="py-12 px-4 max-w-7xl mx-auto">
+              <div className="grid lg:grid-cols-2 gap-8">
+                {/* Latest Announcements Preview */}
+                <div className="p-6 rounded-2xl border border-slate-200 bg-white shadow-xs">
+                  <div className="flex items-center justify-between mb-4">
+                    <h2 className="font-serif text-xl font-bold text-sda-green-dark flex items-center gap-2">
+                      <Bell className="w-5 h-5 text-sda-gold" /> Latest Sabbath Notices
+                    </h2>
+                    <button
+                      onClick={() => navigateTo('announcements')}
+                      className="text-xs font-bold text-sda-green hover:text-sda-green-dark inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      View All <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="space-y-3">
+                    {announcements.slice(0, 2).map((ann) => (
+                      <div key={ann.id} className="p-4 rounded-xl bg-sda-mint/50 border border-emerald-100">
+                        <div className="flex items-center justify-between text-xs mb-1">
+                          <span className="font-bold text-sda-gold">{ann.category}</span>
+                          <span className="text-slate-500">{ann.date}</span>
+                        </div>
+                        <p className="font-bold text-sda-green-dark text-sm">{ann.title}</p>
+                        <p className="text-xs text-slate-600 mt-1 line-clamp-2">{ann.body}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Next Events Preview */}
+                <div className="p-6 rounded-2xl border border-slate-200 bg-white shadow-xs">
+                  <div className="flex items-center justify-between mb-4">
+                    <h2 className="font-serif text-xl font-bold text-sda-green-dark flex items-center gap-2">
+                      <Calendar className="w-5 h-5 text-sda-gold" /> Next on Church Calendar
+                    </h2>
+                    <button
+                      onClick={() => navigateTo('events')}
+                      className="text-xs font-bold text-sda-green hover:text-sda-green-dark inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      Full Calendar <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="space-y-3">
+                    {events.slice(0, 2).map((evt) => (
+                      <div key={evt.id} className="p-4 rounded-xl bg-sda-gold-pale/40 border border-sda-gold/30">
+                        <div className="flex items-center justify-between text-xs mb-1">
+                          <span className="font-bold text-sda-green-dark">{evt.date}</span>
+                          <span className="text-sda-gold font-semibold">{evt.time}</span>
+                        </div>
+                        <p className="font-bold text-sda-green-dark text-sm">{evt.title}</p>
+                        <p className="text-xs text-slate-600 mt-1">{evt.location}</p>
+                      </div>
+                    ))}
                   </div>
                 </div>
               </div>
@@ -616,7 +1056,7 @@ export function App() {
 
         {activePage === 'announcements' && (
           <section className="py-12 px-4 max-w-5xl mx-auto">
-            <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
+            <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
               <div>
                 <span className="text-xs font-bold uppercase tracking-wider text-sda-gold">
                   Sabbath Bulletin &amp; Notices
@@ -625,25 +1065,42 @@ export function App() {
                   Church Announcements
                 </h1>
               </div>
-              {isClerkAdmin && (
+              {isOfficer && (
                 <button
-                  onClick={() => setShowNewAnnForm(!showNewAnnForm)}
+                  onClick={() => {
+                    if (showAnnForm) {
+                      resetAnnForm();
+                    } else {
+                      resetAnnForm();
+                      setShowAnnForm(true);
+                    }
+                  }}
                   className="px-4 py-2.5 rounded-xl bg-sda-green-dark text-white font-semibold text-sm flex items-center gap-2 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
-                  Post New Notice
+                  {showAnnForm ? 'Close Form' : 'Post New Notice'}
                 </button>
               )}
             </div>
 
-            {isClerkAdmin && showNewAnnForm && (
+            {isOfficer && showAnnForm && (
               <form
-                onSubmit={handleAddAnnouncement}
+                onSubmit={handleSaveAnnouncement}
                 className="mb-8 p-6 rounded-2xl bg-sda-gold-pale border border-sda-gold space-y-4"
               >
-                <h2 className="font-bold text-sda-green-dark flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 text-sda-gold" /> Publish Live Sabbath Announcement
-                </h2>
+                <div className="flex items-center justify-between">
+                  <h2 className="font-bold text-sda-green-dark flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-sda-gold" />
+                    {editingAnnId ? 'Edit Church Announcement' : 'Publish Live Sabbath Announcement'}
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={resetAnnForm}
+                    className="text-xs text-slate-600 hover:text-slate-900 underline cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
                 <div className="grid sm:grid-cols-3 gap-4">
                   <input
                     type="text"
@@ -680,16 +1137,38 @@ export function App() {
                   className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
                   required
                 />
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="px-5 py-2.5 rounded-lg bg-sda-green-dark text-white font-semibold text-sm inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
-                >
-                  {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-                  Publish to Database
-                </button>
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-sda-green-dark cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newPinned}
+                      onChange={(e) => setNewPinned(e.target.checked)}
+                    />
+                    Pin this notice to the top of Announcements
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="px-5 py-2.5 rounded-lg bg-sda-green-dark text-white font-semibold text-sm inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                  >
+                    {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                    {editingAnnId ? 'Save Changes' : 'Publish to Website'}
+                  </button>
+                </div>
               </form>
             )}
+
+            {/* Search & Category Filter */}
+            <div className="relative mb-4">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+              <input
+                type="text"
+                placeholder="Search announcements..."
+                value={annQuery}
+                onChange={(e) => setAnnQuery(e.target.value)}
+                className="w-full pl-10 pr-4 py-2 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
 
             <div className="flex flex-wrap gap-2 mb-6">
               {['All', 'Board Notice', 'Dorcas & Community', 'Youth & AYM', 'Women & Family', 'General'].map(
@@ -736,12 +1215,45 @@ export function App() {
                     <span className="text-slate-500 font-medium">
                       {ann.contact ? `Contact: ${ann.contact}` : 'Ndola Central Communication Dept.'}
                     </span>
-                    <button
-                      onClick={() => shareOnWhatsApp(ann)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-sda-green-dark font-semibold cursor-pointer"
-                    >
-                      <Share2 className="w-3.5 h-3.5" /> Share to WhatsApp
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isOfficer && (
+                        <>
+                          <button
+                            onClick={() => handleTogglePinAnnouncement(ann)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold cursor-pointer"
+                            title={ann.pinned ? 'Unpin notice' : 'Pin notice to top'}
+                          >
+                            {ann.pinned ? (
+                              <>
+                                <PinOff className="w-3.5 h-3.5" /> Unpin
+                              </>
+                            ) : (
+                              <>
+                                <Pin className="w-3.5 h-3.5" /> Pin
+                              </>
+                            )}
+                          </button>
+                          <button
+                            onClick={() => startEditAnnouncement(ann)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" /> Edit
+                          </button>
+                          <button
+                            onClick={() => handleDeleteAnnouncement(ann)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 font-semibold cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Delete
+                          </button>
+                        </>
+                      )}
+                      <button
+                        onClick={() => shareTextOnWhatsApp(ann.title, ann.body)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-sda-green-dark font-semibold cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5" /> Share to WhatsApp
+                      </button>
+                    </div>
                   </div>
                 </article>
               ))}
@@ -810,12 +1322,13 @@ export function App() {
                 </h1>
               </div>
               <div className="flex items-center gap-2">
-                {isClerkAdmin && (
+                {isOfficer && (
                   <button
                     onClick={() => setShowUploadReport(!showUploadReport)}
                     className="px-4 py-2.5 rounded-xl bg-sda-gold text-sda-green-dark font-bold text-xs flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Upload className="w-4 h-4" /> Upload PDF Report
+                    <Upload className="w-4 h-4" />
+                    {showUploadReport ? 'Close Form' : 'Upload PDF Report'}
                   </button>
                 )}
                 {!isMemberLoggedIn && (
@@ -829,7 +1342,7 @@ export function App() {
               </div>
             </div>
 
-            {isClerkAdmin && showUploadReport && (
+            {isOfficer && showUploadReport && (
               <form
                 onSubmit={handleUploadReport}
                 className="mb-8 p-6 rounded-2xl bg-sda-gold-pale border border-sda-gold space-y-4"
@@ -879,7 +1392,7 @@ export function App() {
                     className="text-xs text-slate-700"
                     required
                   />
-                  <label className="flex items-center gap-2 text-xs font-semibold text-sda-green-dark">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-sda-green-dark cursor-pointer">
                     <input
                       type="checkbox"
                       checked={repRestricted}
@@ -917,7 +1430,7 @@ export function App() {
                       <h2 className="font-bold text-lg text-sda-green-dark">{rep.title}</h2>
                       <p className="text-sm text-slate-600 mt-1">{rep.summary}</p>
                     </div>
-                    <div className="shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       {locked ? (
                         <button
                           onClick={() => setShowAuthModal(true)}
@@ -925,9 +1438,9 @@ export function App() {
                         >
                           <Lock className="w-3.5 h-3.5 text-sda-gold" /> Members Only
                         </button>
-                      ) : (rep as ChurchReport & { fileUrl?: string }).fileUrl ? (
+                      ) : rep.fileUrl ? (
                         <a
-                          href={(rep as ChurchReport & { fileUrl?: string }).fileUrl}
+                          href={rep.fileUrl}
                           target="_blank"
                           rel="noreferrer"
                           className="px-4 py-2.5 rounded-xl bg-sda-green-dark text-white font-semibold text-xs inline-flex items-center gap-1.5"
@@ -939,6 +1452,14 @@ export function App() {
                           <Unlock className="w-3.5 h-3.5" /> Ready ({rep.fileSize})
                         </span>
                       )}
+                      {isOfficer && (
+                        <button
+                          onClick={() => handleDeleteReport(rep)}
+                          className="px-3 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Delete
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -949,16 +1470,128 @@ export function App() {
 
         {activePage === 'events' && (
           <section className="py-12 px-4 max-w-5xl mx-auto">
-            <div className="mb-8">
-              <span className="text-xs font-bold uppercase tracking-wider text-sda-gold">
-                Liturgical &amp; District Calendar
-              </span>
-              <h1 className="font-serif text-3xl font-bold text-sda-green-dark">
-                Upcoming Church Events (Dec 2026 – Q1 2027)
-              </h1>
+            <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+              <div>
+                <span className="text-xs font-bold uppercase tracking-wider text-sda-gold">
+                  Liturgical &amp; District Calendar
+                </span>
+                <h1 className="font-serif text-3xl font-bold text-sda-green-dark">
+                  Upcoming Church Events
+                </h1>
+              </div>
+              {isOfficer && (
+                <button
+                  onClick={() => {
+                    if (showEvtForm) {
+                      resetEvtForm();
+                    } else {
+                      resetEvtForm();
+                      setShowEvtForm(true);
+                    }
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-sda-green-dark text-white font-semibold text-sm flex items-center gap-2 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  {showEvtForm ? 'Close Form' : 'Add Church Event'}
+                </button>
+              )}
             </div>
+
+            {isOfficer && showEvtForm && (
+              <form
+                onSubmit={handleSaveEvent}
+                className="mb-8 p-6 rounded-2xl bg-sda-gold-pale border border-sda-gold space-y-4"
+              >
+                <div className="flex items-center justify-between">
+                  <h2 className="font-bold text-sda-green-dark">
+                    {editingEvtId ? 'Edit Church Event' : 'Add Event to Church Calendar'}
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={resetEvtForm}
+                    className="text-xs text-slate-600 hover:text-slate-900 underline cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+                <div className="grid sm:grid-cols-3 gap-4">
+                  <input
+                    type="text"
+                    placeholder="Event Title"
+                    value={evtTitle}
+                    onChange={(e) => setEvtTitle(e.target.value)}
+                    className="px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
+                    required
+                  />
+                  <input
+                    type="date"
+                    value={evtDate}
+                    onChange={(e) => setEvtDate(e.target.value)}
+                    className="px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
+                    required
+                  />
+                  <input
+                    type="text"
+                    placeholder="Time (e.g. 09:00 AM)"
+                    value={evtTime}
+                    onChange={(e) => setEvtTime(e.target.value)}
+                    className="px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
+                    required
+                  />
+                </div>
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <input
+                    type="text"
+                    placeholder="Location (e.g. Main Sanctuary)"
+                    value={evtLocation}
+                    onChange={(e) => setEvtLocation(e.target.value)}
+                    className="px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
+                    required
+                  />
+                  <select
+                    value={evtCategory}
+                    onChange={(e) => setEvtCategory(e.target.value as ChurchEvent['category'])}
+                    className="px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
+                  >
+                    <option value="Worship & Ordinance">Worship &amp; Ordinance</option>
+                    <option value="Prayer & Revival">Prayer &amp; Revival</option>
+                    <option value="Community Outreach">Community Outreach</option>
+                    <option value="Youth & AYM">Youth &amp; AYM</option>
+                    <option value="Business">Business</option>
+                  </select>
+                </div>
+                <textarea
+                  rows={2}
+                  placeholder="Event description and instructions..."
+                  value={evtDescription}
+                  onChange={(e) => setEvtDescription(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
+                  required
+                />
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-5 py-2.5 rounded-lg bg-sda-green-dark text-white font-semibold text-sm inline-flex items-center gap-2 cursor-pointer"
+                >
+                  {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                  {editingEvtId ? 'Save Event Changes' : 'Publish Event'}
+                </button>
+              </form>
+            )}
+
+            <div className="relative mb-6">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+              <input
+                type="text"
+                placeholder="Search upcoming events..."
+                value={evtQuery}
+                onChange={(e) => setEvtQuery(e.target.value)}
+                className="w-full pl-10 pr-4 py-2 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
+
             <div className="space-y-4">
-              {events.map((evt) => (
+              {filteredEvents.map((evt) => (
                 <div
                   key={evt.id}
                   className="p-6 rounded-2xl border border-slate-200 bg-white flex flex-col md:flex-row md:items-center justify-between gap-4"
@@ -979,14 +1612,43 @@ export function App() {
                       <MapPin className="w-3.5 h-3.5 text-sda-gold" /> {evt.location}
                     </p>
                   </div>
-                  <button
-                    onClick={() =>
-                      downloadCalendarEvent(evt.title, evt.date, evt.location, evt.description)
-                    }
-                    className="px-4 py-2.5 rounded-xl border border-sda-green-dark text-sda-green-dark hover:bg-sda-mint font-semibold text-xs flex items-center gap-1.5 shrink-0 cursor-pointer"
-                  >
-                    <Calendar className="w-4 h-4" /> Save to Calendar
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {isOfficer && (
+                      <>
+                        <button
+                          onClick={() => startEditEvent(evt)}
+                          className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" /> Edit
+                        </button>
+                        <button
+                          onClick={() => handleDeleteEvent(evt)}
+                          className="px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Delete
+                        </button>
+                      </>
+                    )}
+                    <button
+                      onClick={() =>
+                        shareTextOnWhatsApp(
+                          evt.title,
+                          `${evt.date} at ${evt.time} (${evt.location})\n${evt.description}`
+                        )
+                      }
+                      className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-sda-green-dark font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5" /> WhatsApp
+                    </button>
+                    <button
+                      onClick={() =>
+                        downloadCalendarEvent(evt.title, evt.date, evt.location, evt.description)
+                      }
+                      className="px-3.5 py-2 rounded-xl border border-sda-green-dark text-sda-green-dark hover:bg-sda-mint font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Calendar className="w-3.5 h-3.5" /> Calendar
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -1041,10 +1703,10 @@ export function App() {
                     </a>
                   ) : (
                     <button
-                      onClick={() => alert(`Opening ${pub.title}`)}
+                      onClick={() => navigateTo('announcements')}
                       className="px-4 py-2.5 rounded-xl bg-sda-mint text-sda-green-dark font-semibold text-xs inline-flex items-center gap-2 w-fit cursor-pointer"
                     >
-                      <FileText className="w-4 h-4" /> Read Newsletter Issue
+                      <FileText className="w-4 h-4" /> View Sabbath Notices
                     </button>
                   )}
                 </div>
@@ -1156,18 +1818,145 @@ export function App() {
                   Sermons Archive
                 </h1>
               </div>
-              <button
-                onClick={() => setAudioOnlyMode(!audioOnlyMode)}
-                className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer ${
-                  audioOnlyMode
-                    ? 'bg-sda-gold text-sda-green-dark'
-                    : 'bg-sda-mint text-sda-green-dark'
-                }`}
-              >
-                <Headphones className="w-4 h-4" />
-                {audioOnlyMode ? 'Low-Data Audio Mode: ON' : 'Enable Low-Data Audio Mode'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {isOfficer && (
+                  <button
+                    onClick={() => setShowSermonForm(!showSermonForm)}
+                    className="px-4 py-2 rounded-xl bg-sda-green-dark text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    {showSermonForm ? 'Close Form' : 'Add Sermon'}
+                  </button>
+                )}
+                <button
+                  onClick={() => setAudioOnlyMode(!audioOnlyMode)}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer ${
+                    audioOnlyMode
+                      ? 'bg-sda-gold text-sda-green-dark'
+                      : 'bg-sda-mint text-sda-green-dark'
+                  }`}
+                >
+                  <Headphones className="w-4 h-4" />
+                  {audioOnlyMode ? 'Low-Data Audio Mode: ON' : 'Enable Low-Data Audio Mode'}
+                </button>
+              </div>
             </div>
+
+            {isOfficer && showSermonForm && (
+              <form
+                onSubmit={handleAddSermon}
+                className="mb-8 p-6 rounded-2xl bg-sda-gold-pale border border-sda-gold space-y-4"
+              >
+                <h2 className="font-bold text-sda-green-dark">Add Sermon to Archive</h2>
+                <div className="grid sm:grid-cols-3 gap-4">
+                  <input
+                    type="text"
+                    placeholder="Sermon Title"
+                    value={serTitle}
+                    onChange={(e) => setSerTitle(e.target.value)}
+                    className="px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
+                    required
+                  />
+                  <input
+                    type="text"
+                    placeholder="Preacher / Speaker"
+                    value={serSpeaker}
+                    onChange={(e) => setSerSpeaker(e.target.value)}
+                    className="px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
+                    required
+                  />
+                  <input
+                    type="text"
+                    placeholder="Scripture (e.g. Acts 2:42)"
+                    value={serScripture}
+                    onChange={(e) => setSerScripture(e.target.value)}
+                    className="px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
+                  />
+                </div>
+                <div className="grid sm:grid-cols-3 gap-4">
+                  <input
+                    type="text"
+                    placeholder="Series Name"
+                    value={serSeries}
+                    onChange={(e) => setSerSeries(e.target.value)}
+                    className="px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
+                  />
+                  <input
+                    type="date"
+                    value={serDate}
+                    onChange={(e) => setSerDate(e.target.value)}
+                    className="px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Duration (e.g. 45 mins)"
+                    value={serDuration}
+                    onChange={(e) => setSerDuration(e.target.value)}
+                    className="px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
+                  />
+                </div>
+                <input
+                  type="text"
+                  placeholder="YouTube Video Link or ID (Optional)"
+                  value={serYoutube}
+                  onChange={(e) => setSerYoutube(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
+                />
+                <textarea
+                  rows={2}
+                  placeholder="Key sermon message / notes..."
+                  value={serSummary}
+                  onChange={(e) => setSerSummary(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-sm"
+                  required
+                />
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-5 py-2.5 rounded-lg bg-sda-green-dark text-white font-semibold text-sm inline-flex items-center gap-2 cursor-pointer"
+                >
+                  {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                  Publish Sermon
+                </button>
+              </form>
+            )}
+
+            {/* Inline Sermon Player */}
+            {activeSermon && (
+              <div className="mb-6 p-6 rounded-2xl bg-sda-green-dark text-white border-2 border-sda-gold space-y-3">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <span className="text-xs font-bold uppercase text-sda-gold-light">
+                      Now Viewing • {activeSermon.scripture}
+                    </span>
+                    <h2 className="font-serif text-xl font-bold">{activeSermon.title}</h2>
+                    <p className="text-xs text-emerald-100">
+                      {activeSermon.speaker} • {activeSermon.date} ({activeSermon.duration})
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => setActiveSermon(null)}
+                    className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                {!audioOnlyMode && activeSermon.youtubeId ? (
+                  <div className="aspect-video w-full rounded-xl overflow-hidden bg-black">
+                    <iframe
+                      className="w-full h-full"
+                      src={`https://www.youtube.com/embed/${activeSermon.youtubeId}`}
+                      title={activeSermon.title}
+                      allowFullScreen
+                    />
+                  </div>
+                ) : (
+                  <p className="text-sm text-emerald-50 bg-white/10 p-4 rounded-xl leading-relaxed">
+                    {activeSermon.summary}
+                  </p>
+                )}
+              </div>
+            )}
 
             <div className="relative mb-6">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
@@ -1202,26 +1991,30 @@ export function App() {
                     </p>
                     <p className="text-sm text-slate-600 mt-2">{sermon.summary}</p>
                   </div>
-                  <button
-                    onClick={() =>
-                      alert(
-                        audioOnlyMode
-                          ? `Playing lightweight MP3 audio for "${sermon.title}"`
-                          : `Opening video stream for "${sermon.title}"`
-                      )
-                    }
-                    className="px-4 py-2.5 rounded-xl bg-sda-green-dark text-white font-semibold text-xs flex items-center gap-1.5 shrink-0 cursor-pointer"
-                  >
-                    {audioOnlyMode ? (
-                      <>
-                        <Headphones className="w-4 h-4" /> Listen Audio
-                      </>
-                    ) : (
-                      <>
-                        <Play className="w-4 h-4" /> Watch Sermon
-                      </>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {isOfficer && (
+                      <button
+                        onClick={() => handleDeleteSermon(sermon)}
+                        className="px-3 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-semibold text-xs inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Delete
+                      </button>
                     )}
-                  </button>
+                    <button
+                      onClick={() => setActiveSermon(sermon)}
+                      className="px-4 py-2.5 rounded-xl bg-sda-green-dark text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {audioOnlyMode ? (
+                        <>
+                          <Headphones className="w-4 h-4" /> Listen / Notes
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-4 h-4" /> Watch Sermon
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
