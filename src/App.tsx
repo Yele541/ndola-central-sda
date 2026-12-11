@@ -31,6 +31,7 @@ import {
   Upload,
   UserCheck,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import type { Session } from '@supabase/supabase-js';
@@ -269,6 +270,9 @@ export function App() {
 
   const isMemberLoggedIn = Boolean(session);
   const isOfficer = userRole === 'clerk' || userRole === 'elder' || userRole === 'admin';
+  const churchYoutubeUrl =
+    (CHURCH_PROFILE as { youtubeUrl?: string }).youtubeUrl ||
+    'https://www.youtube.com/@Ndolacentralsdachurch-h8l';
 
   const notify = (message: string) => {
     setStatusBanner(message);
@@ -2491,6 +2495,14 @@ export function App() {
                 </h1>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href={churchYoutubeUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-3.5 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <Video className="w-4 h-4" /> Official YouTube
+                </a>
                 {isOfficer && (
                   <button
                     onClick={() => {
@@ -2516,7 +2528,7 @@ export function App() {
                   }`}
                 >
                   <Headphones className="w-4 h-4" />
-                  {audioOnlyMode ? 'Low-Data Audio Mode: ON' : 'Enable Low-Data Audio Mode'}
+                  {audioOnlyMode ? 'Low-Data Audio Mode: ON' : 'Low-Data Audio Mode'}
                 </button>
               </div>
             </div>
@@ -3038,14 +3050,24 @@ export function App() {
           <div>
             <p className="font-bold text-white mb-2">Connect With Us</p>
             <p className="text-xs">Church Office Phone: {CHURCH_PROFILE.phone}</p>
-            <a
-              href={CHURCH_PROFILE.facebookUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 mt-3 px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold"
-            >
-              <ExternalLink className="w-3.5 h-3.5" /> Ndola Central Facebook Page
-            </a>
+            <div className="flex flex-wrap gap-2 mt-3">
+              <a
+                href={CHURCH_PROFILE.facebookUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold"
+              >
+                <ExternalLink className="w-3.5 h-3.5" /> Facebook Page
+              </a>
+              <a
+                href={churchYoutubeUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold"
+              >
+                <Video className="w-3.5 h-3.5 text-red-300" /> YouTube Channel
+              </a>
+            </div>
           </div>
         </div>
       </footer>
