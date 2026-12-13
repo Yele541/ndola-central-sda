@@ -1,6 +1,8 @@
 export type PageRoute =
   | 'home'
   | 'bible'
+  | 'stewardship'
+  | 'connect'
   | 'announcements'
   | 'departments'
   | 'reports'
@@ -87,4 +89,29 @@ export interface Sermon {
   duration: string;
   youtubeId?: string;
   summary: string;
+
+ // ...last property of the previous interface
+}
+
+export type SubmissionType =
+  | 'stewardship'
+  | 'donation_pledge'
+  | 'prayer'
+  | 'membership'
+  | 'feedback';
+
+export interface ChurchSubmission {
+  id: string;
+  submission_type: SubmissionType;
+  full_name: string;
+  phone: string | null;
+  email: string | null;
+  category: string;
+  amount: number | null;
+  payment_method: string | null;
+  reference_code: string | null;
+  details: string | null;
+  is_confidential: boolean;
+  status: string;
+  created_at: string;
 }

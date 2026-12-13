@@ -57,6 +57,8 @@ import {
 } from './data/ndolaCentralData';
 import { supabase } from './lib/supabase';
 import { BibleReader } from './components/BibleReader';
+import { StewardshipHub } from './components/StewardshipHub';
+import { MemberCareHub } from './components/MemberCareHub';
 type ReportWithUrl = ChurchReport & { fileUrl?: string };
 
 interface MemberProfile {
@@ -69,6 +71,8 @@ interface MemberProfile {
 const NAV_ITEMS: { id: PageRoute; label: string }[] = [
   { id: 'home', label: 'Home' },
   { id: 'bible', label: 'Bible' },
+  { id: 'stewardship', label: 'Stewardship' },
+  { id: 'connect', label: 'Prayer & Care' },
   { id: 'announcements', label: 'Announcements' },
   { id: 'departments', label: 'Departments' },
   { id: 'reports', label: 'Reports' },
@@ -168,6 +172,12 @@ async function deleteDocFileByUrl(fileUrl?: string) {
 
 export function App() {
   const [activePage, setActivePage] = useState<PageRoute>('home');
+  useEffect(() => {
+  const tab = new URLSearchParams(window.location.search).get('tab') as PageRoute | null;
+  if (tab && NAV_ITEMS.some((item) => item.id === tab)) {
+    setActivePage(tab);
+  }
+}, []);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string>('');
   const [logoError, setLogoError] = useState(false);
@@ -1061,7 +1071,7 @@ export function App() {
     if (!logoError) {
       return (
         <img
-          src="/logo.jpg"
+          src="/logo.jpeg"
           alt="Ndola Central SDA Church Logo"
           onError={() => setLogoError(true)}
           className="w-12 h-12 rounded-full object-contain bg-white border-2 border-sda-gold p-0.5 shrink-0"
@@ -1508,7 +1518,8 @@ export function App() {
 
 
         {activePage === 'bible' && <BibleReader />}
-
+{activePage === 'stewardship' && <StewardshipHub />}
+{activePage === 'connect' && <MemberCareHub isOfficer={Boolean(isOfficer)} />}
           <section className="py-12 px-4 max-w-5xl mx-auto"></section>
         {activePage === 'announcements' && (
           <section className="py-12 px-4 max-w-5xl mx-auto">
