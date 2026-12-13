@@ -1071,7 +1071,7 @@ export function App() {
     if (!logoError) {
       return (
         <img
-          src="/logo.jpeg"
+          src="/logo.jpg?v=3"
           alt="Ndola Central SDA Church Logo"
           onError={() => setLogoError(true)}
           className="w-12 h-12 rounded-full object-contain bg-white border-2 border-sda-gold p-0.5 shrink-0"
