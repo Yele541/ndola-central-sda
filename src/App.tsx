@@ -1283,10 +1283,38 @@ export function App() {
         </div>
       )}
 
-      {/* Main Content Router */}
+ {/* Main Content Router */}
       <main className="flex-1">
         {activePage === 'home' && (
-          <div>
+          <>
+            {/* Church Sanctuary Photo Banner */}
+            <div className="max-w-6xl mx-auto px-4 pt-6">
+              <div className="overflow-hidden rounded-3xl border-2 border-sky-200 bg-sda-green-dark shadow-lg">
+                <img
+                  src="/church.jpeg?v=1"
+                  alt="Ndola Central Seventh-day Adventist Church"
+                  className="w-full h-64 sm:h-80 md:h-[420px] object-cover"
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                  }}
+                />
+                <div className="bg-gradient-to-r from-sda-green-dark via-sda-green to-sda-green-dark text-white px-6 py-4 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-wider text-sda-gold-light">
+                      Welcome to Our Sanctuary
+                    </p>
+                    <h2 className="font-serif text-lg sm:text-xl font-bold">
+                      Ndola Central Seventh-day Adventist Church
+                    </h2>
+                  </div>
+                  <span className="text-xs text-sky-100 font-medium">
+                    Sabbath School: 08:30 HRS • Divine Service: 11:00 HRS
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div>
             {/* Hero Section */}
             <section className="bg-gradient-to-br from-sda-green-dark via-sda-green to-sda-green-dark text-white py-16 px-4 border-b-4 border-sda-gold">
               <div className="max-w-7xl mx-auto grid lg:grid-cols-12 gap-10 items-center">
@@ -1511,11 +1539,10 @@ export function App() {
                   </div>
                 ))}
               </div>
-            </section>
-          </div>
+       </section>
+            </div>
+          </>
         )}
-
-
 
         {activePage === 'bible' && <BibleReader />}
 {activePage === 'stewardship' && <StewardshipHub />}
