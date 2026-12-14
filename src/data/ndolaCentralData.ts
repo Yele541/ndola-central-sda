@@ -25,7 +25,7 @@ export const CHURCH_PROFILE = {
   vision:
     'To be a vibrant Adventist family of the saved, faithfully and harmoniously living believers with relevance to the community, worshiping in an exemplary manner as we wait for the second coming of the Lord Jesus Christ.',
   address: 'Plot No. 9433 Independence Way, P.O. Box 71366, Town Center, Ndola, Zambia',
-  phone: '0979722907',
+  phone: '0976855924',
   facebookUrl: 'https://www.facebook.com/photo/?fbid=122106485504303943&set=a.122106485366303943',
   pastor: 'Pastor Dr. Chibwabwa',
 };
