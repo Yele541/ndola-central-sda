@@ -2469,8 +2469,7 @@ export function App() {
                 Pastoral &amp; Elders Directory
               </h1>
             </div>
-
-            <div className="p-6 rounded-2xl bg-sda-green-dark text-white border-l-4 border-sda-gold flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+<div className="p-6 rounded-2xl bg-sda-green-dark text-white border-l-4 border-sda-gold flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <span className="text-xs font-bold uppercase tracking-wider text-sda-gold-light">
                   District &amp; Church Pastor
@@ -2479,7 +2478,7 @@ export function App() {
                 <p className="text-sm text-emerald-100 mt-1">{CHURCH_PROFILE.district}</p>
               </div>
               <a
-                href={`tel:${CHURCH_PROFILE.phone}`}
+                href={`tel:${CHURCH_PROFILE.phone.replace(/\s+/g, '')}`}
                 className="px-4 py-2.5 rounded-xl bg-sda-gold text-sda-green-dark font-bold text-sm inline-flex items-center gap-2 w-fit"
               >
                 <Phone className="w-4 h-4" /> {CHURCH_PROFILE.phone}

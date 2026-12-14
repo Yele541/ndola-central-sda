@@ -275,20 +275,56 @@ export const PUBLICATIONS: Publication[] = [
     externalUrl: 'https://m.egwwritings.org/',
   },
 ];
+export const PASTORAL_LEADERSHIP = {
+  title: 'District & Church Pastor',
+  name: 'Pastor Dr. Chibwabwa',
+  district: 'Ndola Central District',
+  phone: '+260 976855924',
+  phoneHref: 'tel:+260976855924',
+};
 
 export const SERVING_ELDERS: ElderMember[] = [
-  { name: 'Elder C. Kalumba', role: 'Head Elder', portfolios: 'District & Sanctuary Coordination' },
-  { name: 'Elder Shimalukwe', role: 'Church Elder', portfolios: 'VOP, Dorcas, AMO & Personal Ministries' },
-  { name: 'Elder N. Chuuzya', role: 'Church Elder' },
-  { name: 'Elder P. Hangulu', role: 'Church Elder' },
-  { name: 'Elder I. Nyangulu', role: 'Church Elder' },
-  { name: 'Elder B. Milondwe', role: 'Church Elder' },
-  { name: 'Elder O. Mwanakampwe', role: 'Church Elder' },
-  { name: 'Elder K. Sakala', role: 'Church Elder' },
-  { name: 'Elder D. Mulindwa', role: 'Church Elder' },
-];
-
-export const PAST_PASTORS: string[] = [
+  {
+    name: 'Elder Preston Hangulu',
+    role: 'First Elder',
+    portfolios: 'Clerical and Treasury',
+  },
+  {
+    name: 'Elder Dominic Banda',
+    role: 'Secretary',
+    portfolios: 'Children and Youth Ministries',
+  },
+  {
+    name: 'Elder Kennedy Sakala',
+    role: 'Secretary',
+    portfolios: 'Deacons, Communication and Education',
+  },
+  {
+    name: 'Elder Remmy Mulambo',
+    role: 'Church Elder',
+    portfolios: 'Family Life, Stewardship and Church Building',
+  },
+  {
+    name: 'Elder Haggai Moono',
+    role: 'Church Elder',
+    portfolios: 'Health/Women Ministries and Interest Coordinator',
+  },
+  {
+    name: 'Elder Matafwali',
+    role: 'Church Elder',
+    portfolios: 'Music, Religious Liberty and Prayer Ministries',
+  },
+  {
+    name: 'Elder Edgar Shimalukwa',
+    role: 'Church Elder',
+    portfolios: 'VOP, Dorcas, AMO and Personal Ministries',
+  },
+  {
+    name: 'Elder Oscar Mwanakampwe',
+    role: 'Church Elder',
+    portfolios: 'Possibilities Ministries, Sabbath School, SOP & Publishing',
+  },
+];export const PAST_PASTORS: string[] = [
   'Pastor R.P. Goma',
   'Pastor Sinyangwe (late)',
   'Pastor D. Chende (late)',

@@ -14,9 +14,8 @@ import { supabase } from '../lib/supabase';
 import type { ChurchSubmission } from '../types/church';
 
 const SITE_URL = 'https://ndola-central-sda.temboyeletsani49.workers.dev';
-const PRAYER_HOTLINE_LOCAL = '0977966574';
-const PRAYER_HOTLINE_INTL = '+260977966574';
-
+const PRAYER_HOTLINE_LOCAL = '+260 976855924';
+const PRAYER_HOTLINE_INTL = '+260976855924';
 function buildQrImageUrl(data: string): string {
   return `https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=10&color=003B5C&bgcolor=FFFFFF&data=${encodeURIComponent(
     data
@@ -186,16 +185,19 @@ export function MemberCareHub({ isOfficer }: MemberCareHubProps) {
               sharing feedback with church leadership? Reach us directly below.
             </p>
           </div>
-
-          {/* Direct Prayer Hotline Box */}
-          <div className="lg:col-span-4 p-5 rounded-2xl bg-white text-sda-green-dark shadow-md space-y-3">
-            <div className="flex items-center gap-2 text-xs font-bold uppercase text-sda-gold">
-              <PhoneCall className="w-4 h-4" /> Prayer Hotline (Call / WhatsApp)
-            </div>
-            <p className="font-serif text-2xl sm:text-3xl font-bold tracking-tight">
-              {PRAYER_HOTLINE_LOCAL}
-            </p>
-            <div className="flex gap-2">
+{/* Direct Prayer Hotline Box */}
+        <div className="lg:col-span-4 p-5 rounded-2xl bg-white text-sda-green-dark shadow-md space-y-3">
+          <div className="flex items-center gap-2 text-xs font-bold uppercase text-sda-gold">
+            <PhoneCall className="w-4 h-4" /> Prayer Hotline (Call / WhatsApp)
+          </div>
+          <p className="font-serif text-2xl sm:text-3xl font-bold tracking-tight">
+            Pastor Dr. Chibwabwa • District & Church Pastor
+            {PRAYER_HOTLINE_LOCAL}
+          </p>
+          <p className="text-xs font-semibold text-slate-600">
+            Pastor Dr. Chibwabwa • District &amp; Church Pastor
+          </p>
+          <div className="flex gap-2">
               <a
                 href={`tel:${PRAYER_HOTLINE_INTL}`}
                 className="flex-1 py-2.5 px-3 rounded-xl bg-sda-green-dark text-white text-xs font-bold text-center hover:bg-sda-green transition"
@@ -203,7 +205,7 @@ export function MemberCareHub({ isOfficer }: MemberCareHubProps) {
                 Call Now
               </a>
               <a
-                href={`https://wa.me/260977966574?text=${encodeURIComponent(
+               href={`https://wa.me/260976855924?text=${encodeURIComponent(
                   'Hello Ndola Central SDA Prayer Team, I would like to share a prayer request.'
                 )}`}
                 target="_blank"
@@ -261,7 +263,7 @@ export function MemberCareHub({ isOfficer }: MemberCareHubProps) {
             <div className="bg-white p-3 rounded-2xl inline-block shadow-xs border border-sky-100">
               <img
                 src={prayerHotlineQr}
-                alt="Scan QR code to dial Prayer Hotline 0977966574"
+                alt="Scan QR code to dial Prayer Hotline+260 976855924 (Pastor Dr. Chibwabwa)"
                 className="w-44 h-44 mx-auto"
               />
             </div>
